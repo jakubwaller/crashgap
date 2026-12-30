@@ -1,7 +1,7 @@
 """SQLite storage: FARS tables plus the v2 severity table, side by side.
 
-Inserts are INSERT OR REPLACE on the natural key, which keeps re-ingests of
-the same year idempotent.
+Loading a year replaces that year (`replace_year`), so a re-ingest is
+idempotent and a case NHTSA dropped in a revised release leaves the analysis.
 
 The v0 plan reserved person.mais/person.weight for the CISS rung; v2
 superseded that with the dedicated sev_occupant table below (design doc
@@ -117,12 +117,30 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
 
 def insert_frame(conn: sqlite3.Connection, table: str, columns: list[str],
                  rows: list[tuple]) -> int:
-    """INSERT OR REPLACE rows into table. Returns the number of rows written."""
+    """INSERT OR REPLACE rows into table, leaving the commit to the caller.
+    Returns the number of rows written."""
     placeholders = ", ".join("?" for _ in columns)
     before = conn.total_changes
     conn.executemany(
         f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) VALUES ({placeholders})",
         rows,
     )
-    conn.commit()
     return conn.total_changes - before
+
+
+def replace_year(conn: sqlite3.Connection, source: str, year: int,
+                 tables: dict[str, tuple[list[str], list[tuple]]]) -> dict[str, int]:
+    """Swap one source-year for a fresh load, all tables in one transaction.
+
+    NHTSA revises published years, and a revision can drop or renumber cases.
+    Upserting alone would leave the dropped ones in the analysis. An empty
+    table means a broken file, so it raises and the old rows stay.
+    """
+    for table, (_, rows) in tables.items():
+        if not rows:
+            raise ValueError(f"{source} {year}: no rows for {table}, keeping the old data")
+    with conn:
+        for table in tables:
+            conn.execute(f"DELETE FROM {table} WHERE source = ? AND year = ?", (source, year))
+        return {table: insert_frame(conn, table, columns, rows)
+                for table, (columns, rows) in tables.items()}

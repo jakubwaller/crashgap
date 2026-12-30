@@ -9,29 +9,33 @@ The idea came from reading [*Invisible Women*](https://en.wikipedia.org/wiki/Inv
 ## The short answer
 
 Take US fatal frontal crashes where a man and a woman sat belted in the front seats of the same
-car, and count who died. Pooled over FARS 2015–2024 (22,721 such pairs), the woman was the one
-who died 1.09 times as often as the man.
+car and only one of them died. At the same age and in the same seat, it was the woman **1.18
+times** as often as the man (95% CI 1.11 to 1.26, FARS 2015–2024, 22,684 pairs of which 6,311
+have exactly one death).
 
-Most of that comes from the seat. On average the right-front passenger seat is the more
-dangerous seat, and the woman was the passenger in 73% of these pairs. Split by who drove, the
-ratio flips:
+Seat and age both have to be held equal, and each one moves the number:
 
-| who sat where | pairs | she died : he died |
-|---|---:|---:|
-| she is the passenger | 16,656 | 1.15 |
-| she drives | 6,065 | 0.94 |
-
-Taking the two apart (Evans' double-pair method):
-
-| effect | frontal core | 95% CI |
+| held equal | woman vs man | 95% CI |
 |---|---:|---|
-| being female, same seat | +4.1% | −1.5% to +10.1% |
-| sitting in the passenger seat | +10.8% | +4.7% to +17.1% |
+| nothing | 1.09 | 1.04 to 1.15 |
+| seat | 1.04 | 0.98 to 1.10 |
+| seat and age | **1.18** | 1.11 to 1.26 |
 
-On this window the seat effect is clear and the female effect could be zero. In strict head-on
-crashes the female effect is +11.5% and clear, and there the driver's seat is the worse one. So
-the female effect in a fatal frontal crash sits somewhere between low single digits and low
-double digits, depending on crash geometry. Quoting only one of those rows would be misleading.
+She was the passenger in 73% of these pairs and the younger one in 60%. The older of the two dies
+more often, so a count that ignores age hides part of the difference. How age is modelled matters
+too: with only pairs within 10 years of age the number is 1.14 [1.06–1.22].
+
+The crash type changes the seat more than it changes the sex difference:
+
+| crash type | woman vs man | passenger vs driver |
+|---|---|---|
+| 11 to 1 o'clock (the headline) | 1.18 [1.11–1.26] | 1.05 [0.99–1.12] |
+| 10 to 2 o'clock | 1.18 [1.11–1.25] | 1.07 [1.01–1.14] |
+| head-on only | 1.20 [1.09–1.33] | 0.81 [0.73–0.89] |
+
+These are odds ratios from pairs with exactly one death. Evans' original double-pair method and
+NHTSA's published percentages also count pairs where both died, which pulls a ratio towards 1, so
+they are not comparable one to one.
 
 The crash-test-dummy debate quotes a bigger number, about 1.5 times the odds of a serious injury
 (Bose 2011). That is a different question on different data. CrashGap measures it too, see the
@@ -43,9 +47,10 @@ injury section below.
 
 Partly. On FARS 2000–2024, adjusted for age, cars built before 2000 carry a female penalty of
 1.26 [1.19–1.33] and 2000s cars 1.09 [1.03–1.15]. That drop holds under every specification.
-After the 2000s nothing declines further. The published decline into the newest cars (down to
-5.8%) is not found in this data. Whether that is a real plateau or the 2020–2024 years this
-window adds cannot be told apart in this design.
+After the 2000s nothing declines further. NHTSA's own study of frontal crashes has the same shape:
+16.2% extra fatality risk in 1960–1999 cars, 8.3% in 2000–2009 cars and 7.4% (± 8.2) in 2010–2020
+cars ([Noh et al. 2022](https://crashstats.nhtsa.dot.gov/Api/Public/ViewPublication/813358.pdf),
+Table C).
 
 ### Is the passenger seat worse for women specifically?
 
@@ -58,11 +63,11 @@ next to the number.
 
 ### The injury gap
 
-FARS only knows who died. CISS (2017–2024) and NASS-CDS (2000–2015) are crash-investigation
+FARS only knows who died. CISS (2017–2025) and NASS-CDS (2000–2015) are crash-investigation
 samples with graded injuries and reconstructed crash forces, which is where the published numbers
 come from. Fitted with the same kind of model those studies use and adjusted for crash force
 (delta-V), the female odds of injury land close to them: 1.50 [1.10–2.04] for a serious injury
-(MAIS 3+, NASS-CDS) against Bose's 1.47, and 1.91 [1.23–2.96] for a moderate one (MAIS 2+, CISS)
+(MAIS 3+, NASS-CDS) against Bose's 1.47, and 1.77 [1.17–2.67] for a moderate one (MAIS 2+, CISS)
 against Craig's ~1.75. That is not a replication, since cohorts, frontal definitions and
 injury-coding revisions differ from those studies, and the two sources are never pooled with each
 other or with FARS. Adjusting for height and BMI does not remove the gap. Two things weaken it
@@ -76,8 +81,9 @@ age 16–96, light vehicle), so the crash, the car and the impact are the same f
 records fatal crashes only, so every number compares who died given that someone did. None of
 them is a population rate. Frontal means IMPACT1 in {11, 12, 1}; a wider fan and the head-on cut
 are sensitivity variants. The seat-split intervals resample whole crashes. The age-adjusted
-numbers come from a within-car conditional logit with crash-clustered standard errors, the injury
-numbers from a design-weighted logistic regression with survey-design variance. The full design
+numbers, the headline included, come from a within-car conditional logit with crash-clustered
+standard errors, the injury numbers from a design-weighted logistic regression with survey-design
+variance. The full design
 and every sensitivity check are in [docs/v1-design.md](docs/v1-design.md) and
 [docs/v2-design.md](docs/v2-design.md).
 
@@ -89,8 +95,8 @@ with its run timestamp, git commit, data years and serialized cohort definition.
 
 | estimand prefix | what it holds |
 |---|---|
-| `fars_doublepair_*` | the seat-split estimates; the pooled row is named `_seatconfounded` so nobody quotes it as the headline |
-| `fars_condlogit_*` | age-adjusted female effect per model-year band, the trend slope, and the shared seat and age terms; `_separatenuisance`, `_agepiecewise` and `_vehage12` are sensitivity refits; `_pooled` collapses the bands and is not a substitute for the seat-balanced +4.1% |
+| `fars_doublepair_*` | the seat-split estimates, age ignored; the pooled row is named `_seatconfounded` so nobody quotes it as the headline |
+| `fars_condlogit_*` | age-adjusted female and seat effects; `_pooled` is the headline and `_pooled_agecomparable` its close-age check; the `_band_*` rows and the trend slope are the trend section, with `_separatenuisance`, `_agepiecewise` and `_vehage12` as sensitivity refits |
 | `fars_samesex_*` | passenger-vs-driver odds inside two-men and two-women cars and their log-ratio; quote the `_ageadj` rows together with `_agecomparable` |
 | `{ciss,nass}_svylogit_*` | female injury odds ratios for MAIS 2+ and 3+ in the `base`, `dv` and `dvanthro` tiers, plus `_wtrim95` and the AIS coding pair |
 
@@ -117,8 +123,9 @@ latest run per estimand family and window, so both windows need both `analyze` a
 
 ## Refresh
 
-FARS and CISS each publish one new year a year. `deploy/refresh.sh` re-pulls the newest years and
-re-runs every analysis. There is no schedule: run it by hand on the VPS after each yearly FARS release,
+FARS and CISS each publish one new year a year, and NHTSA also revises old ones.
+`deploy/refresh.sh` downloads every year again, replaces it in a copy of the DB and re-runs every
+analysis there. The copy goes live only if every step worked. There is no schedule: run it by hand on the VPS after each yearly FARS release,
 from the repo root (the host has no Python, so it runs inside the image against `data/`):
 
 ```bash

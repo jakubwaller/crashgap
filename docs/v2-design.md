@@ -138,3 +138,14 @@ moves (1.93 vs 1.95) - the serious-injury threshold is where the recoding bites,
 the Bose-vs-Craig benchmark gap is injury coding, not crash physics; (e) NASS MAIS 3+ base (the
 closest cohort to Bose's) is not significant on its own — only the delta-V-adjusted tier is,
 which is also how Bose's model was specified.
+
+**Update 2026-12-30, CISS 2025 added.** NHTSA published CISS 2025 on 2026-12-15. It brings 9 new
+PSUs, so the 2017-2025 design has 49 PSUs in 12 strata (df 37). The table above stays as the
+2017-2024 record; the current CISS cells are:
+
+| estimand | base | dv | dvanthro | wtrim95 |
+|---|---|---|---|---|
+| CISS MAIS 2+ | 1.45 [1.16-1.81] | 1.77 [1.17-2.67] | 1.80 [1.11-2.92] | 1.32 [1.08-1.60] |
+| CISS MAIS 3+ | 1.17 [0.73-1.86] | 1.56 [0.74-3.32] | 1.03 [0.60-1.77] | 1.07 [0.75-1.54] |
+
+No verdict changes. The MAIS 2+ dv cell moved closer to Craig's ~1.75.

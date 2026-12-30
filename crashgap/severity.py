@@ -4,8 +4,8 @@ The estimator is the survey convention end to end: a weighted logistic
 pseudo-MLE with Taylor-linearized variance for a stratified,
 with-replacement, single-stage-cluster design (strata = PSUSTRAT, clusters =
 PSU, weights = CASEWGT / RATWGT), and t-based CIs on df = n_PSU - n_strata.
-The pooled CISS design runs 40 PSUs in 12 strata (df 28) and pooled NASS 27
-PSUs in 12 (df 15), so the t quantile is materially wider than a normal one -
+The pooled CISS design runs 49 PSUs in 12 strata (df 37, 2017-2025) and pooled
+NASS 27 PSUs in 12 (df 15), so the t quantile is materially wider than a normal one -
 using z here would overstate certainty on exactly the rung whose whole point
 is honest severity-adjusted intervals.
 

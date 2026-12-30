@@ -1,23 +1,32 @@
-"""The Evans double-pair estimate, seat/sex decomposition, and clustered CIs.
+"""The double-pair estimate, seat/sex decomposition, and clustered CIs.
 
 FARS is a census of fatal crashes only, so a raw pooled odds ratio is
 dominated by crash-involvement selection and can point the wrong way. The
 double-pair design restricts to vehicles carrying exactly one eligible male
 and one eligible female, so crash severity, delta-V, vehicle and impact
 direction are held physically constant within the vehicle. Among discordant
-pairs (exactly one of the two died), the female:male relative fatality risk
-is (female died, male survived) / (male died, female survived).
+pairs (exactly one of the two died), the matched-pair odds ratio is
+(female died, male survived) / (male died, female survived): how often it was
+the woman, relative to the man, when only one of them died.
+
+That is an odds ratio, not Evans' relative risk. Evans divides all female
+deaths by all male deaths, so pairs where both died count on both sides and
+pull his ratio towards 1. `Decomposition.sex_effect_alldeaths` carries that
+version, for comparison with published percentages.
 
 **Seat position is the confound the pooled ratio hides.** It is the one
 attribute that structurally differs within every pair, and it is ~73/27
 collinear with sex (she is the right-front passenger far more often than she
-drives). Measured on FARS 2015-2024, the pooled ratio splits into a large
-right-front-seat penalty and a small, non-significant female effect - so the
-pooled number is mostly a seat number wearing a sex label. Never report it
-alone.
+drives). Never report the pooled ratio alone.
 
-Evans' fix, and what this module reports: run the double pair separately in
-the two seat configurations and take geometric means. With f the female
+**Age is the second confound, and the seat split does not remove it.** On FARS
+2015-2024 the seat split alone gives a female effect of 1.04 and a seat effect
+of 1.11; with age in the model they are 1.18 and 1.05. The headline is
+therefore the age-adjusted `fars_condlogit_*_pooled` row further down, and the
+seat split is the step before it.
+
+Evans' fix for the seat: run the double pair separately in the two seat
+configurations and take geometric means. With f the female
 multiplier and s the right-front multiplier,
 
     R_she_passenger = f * s        R_she_drives = f / s
@@ -54,7 +63,7 @@ FRONTAL_PREDICATES = {
 
 PAIRS_SQL = f"""
 WITH occ AS (
-    SELECT year, st_case, veh_no, is_female, died, mod_year, seat_pos
+    SELECT year, st_case, veh_no, is_female, died, mod_year, seat_pos, age
     FROM v_occupant
     WHERE source = :source AND year BETWEEN :y0 AND :y1
       AND is_occupant = 1 AND is_front_outboard = 1
@@ -67,6 +76,8 @@ pairs AS (
            MAX(CASE WHEN is_female = 1 THEN died END) AS f_died,
            MAX(CASE WHEN is_female = 0 THEN died END) AS m_died,
            MAX(CASE WHEN is_female = 1 THEN seat_pos END) AS f_seat,
+           MAX(CASE WHEN is_female = 1 THEN age END) AS f_age,
+           MAX(CASE WHEN is_female = 0 THEN age END) AS m_age,
            MAX(mod_year) AS mod_year
     FROM occ
     GROUP BY year, st_case, veh_no
@@ -74,7 +85,7 @@ pairs AS (
 )
 -- one of the two occupies seat {cb.SEAT_POS_DRIVER}, the other {cb.SEAT_POS_RIGHT_FRONT};
 -- f_seat therefore identifies the seat configuration of the whole pair
-SELECT year, st_case, veh_no, f_died, m_died, f_seat, mod_year FROM pairs
+SELECT year, st_case, veh_no, f_died, m_died, f_seat, f_age, m_age, mod_year FROM pairs
 """
 
 
@@ -187,6 +198,9 @@ class Decomposition:
     seat_ci: tuple[float | None, float | None]
     n_pairs: int
     n_crashes: int
+    # Evans' own ratio: pairs where both died count as a death on both sides.
+    sex_effect_alldeaths: float | None = None
+    n_pairs_she_younger: int = 0
 
     @property
     def sex_is_significant(self) -> bool:
@@ -217,6 +231,11 @@ def decompose(conn: sqlite3.Connection, years: tuple[int, int],
         f_only, m_only = discordant_counts(subset)
         return f_only / m_only if m_only > 0 else None
 
+    def ratio_alldeaths(subset: pd.DataFrame) -> float | None:
+        m_deaths = int(subset.m_died.sum())
+        return int(subset.f_died.sum()) / m_deaths if m_deaths > 0 else None
+
+    all_drv, all_pax = ratio_alldeaths(drv), ratio_alldeaths(pax)
     r_drv, r_pax = ratio(drv), ratio(pax)
     sex = seat = None
     if r_drv and r_pax:
@@ -248,6 +267,9 @@ def decompose(conn: sqlite3.Connection, years: tuple[int, int],
         seat_effect=seat, seat_ci=ci(seat_draws),
         n_pairs=len(pairs),
         n_crashes=pairs.groupby(["year", "st_case"]).ngroups,
+        sex_effect_alldeaths=(round(float(np.sqrt(all_pax * all_drv)), 4)
+                              if all_pax and all_drv else None),
+        n_pairs_she_younger=int((pairs.f_age < pairs.m_age).sum()),
     )
 
 
@@ -622,9 +644,9 @@ def condlogit_bootstrap_ci(frame: pd.DataFrame, name: str, reps: int = 500,
 
 
 def condlogit_pooled(occ: pd.DataFrame, age_form: str = "quadratic") -> CondLogit:
-    """Single band-free female coefficient, all bands pooled. Validation
-    target only: with no age variation this must equal v0's
-    decompose().sex_effect (test_pooled_matches_v0_decompose)."""
+    """Single band-free female coefficient, all bands pooled: the headline.
+    With no age variation this must equal v0's decompose().sex_effect
+    (test_pooled_matches_v0_decompose), so the only thing it adds is age."""
     paired = _pivot_pairs(occ)
     frame = condlogit_frame(occ, band_mode="pooled", age_form=age_form)
     return fit_condlogit(frame, n_pairs=len(paired))
@@ -881,6 +903,13 @@ def age_comparable(frame: pd.DataFrame,
     return frame[gap <= max_gap].reset_index(drop=True)
 
 
+def age_comparable_occupants(occ: pd.DataFrame,
+                             max_gap: int = AGE_COMPARABLE_GAP) -> pd.DataFrame:
+    """The same cut for the mixed-sex channel, on occupant_frame rows."""
+    ages = occ.groupby(["year", "st_case", "veh_no"])["age"]
+    return occ[(ages.transform("max") - ages.transform("min")) <= max_gap]
+
+
 def samesex_condlogit_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Same-sex pairs -> a fit-ready differenced frame for the AGE-ADJUSTED
     seat baseline: y = 1 iff the right-front PASSENGER died, x_const carries
@@ -1044,6 +1073,16 @@ def analyze_v1(conn: sqlite3.Connection, years: tuple[int, int], reps: int = 200
             years, frontal, pooled_fit.odds_ratio("x_const"), pooled_fit.or_ci("x_const"),
             pooled_fit.n_pairs, pooled_fit.n_discordant_pairs, crashes_all)
 
+        # Fragility check for the headline: the same fit on pairs close in age,
+        # where the age curve has little to correct.
+        occ_cmp = age_comparable_occupants(occ)
+        cmp_fit = condlogit_pooled(occ_cmp)
+        write_result_v1(
+            conn, run_ts, f"fars_condlogit_sex_effect_frontal_{frontal}_pooled_agecomparable",
+            years, frontal, cmp_fit.odds_ratio("x_const"), cmp_fit.or_ci("x_const"),
+            cmp_fit.n_pairs, cmp_fit.n_discordant_pairs,
+            occ_cmp.groupby(["year", "st_case"]).ngroups)
+
         for label, fit in condlogit_by_band_separate(occ).items():
             col = f"x_female_band_{label}"
             info = band_info[label]
@@ -1051,6 +1090,12 @@ def analyze_v1(conn: sqlite3.Connection, years: tuple[int, int], reps: int = 200
                 conn, run_ts,
                 f"fars_condlogit_sex_effect_frontal_{frontal}_band_{label}_separatenuisance",
                 years, frontal, fit.odds_ratio(col), fit.or_ci(col),
+                info["n_pairs"], info["n_discordant_pairs"], info["n_crashes"])
+            write_result_v1(
+                conn, run_ts,
+                f"fars_condlogit_seat_effect_rightfront_frontal_{frontal}"
+                f"_band_{label}_separatenuisance",
+                years, frontal, fit.odds_ratio("x_seat"), fit.or_ci("x_seat"),
                 info["n_pairs"], info["n_discordant_pairs"], info["n_crashes"])
 
         pw_fit = condlogit_by_band(occ, age_form="piecewise")

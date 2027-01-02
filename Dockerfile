@@ -6,6 +6,7 @@ COPY crashgap ./crashgap
 COPY dashboard ./dashboard
 COPY deploy ./deploy
 RUN pip install --no-cache-dir .
+RUN python deploy/link_preview.py
 
 ENV CRASHGAP_DB=/app/data/crashgap.db
 EXPOSE 8501

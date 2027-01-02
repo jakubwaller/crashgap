@@ -636,26 +636,40 @@ raw_ok = all(_row_headline_safe(r) for r in (male_seat, female_seat, interaction
 # individual baselines point.
 samesex_ok = male_ok and female_ok and interaction_ok
 if samesex_ok:
+    def _who(r: pd.Series) -> str:
+        """Who died more often, named only when the interval excludes 50 to 50."""
+        passengers = round(per_100(r.point))
+        if not clear(r):
+            return "it was not clearly the driver or the passenger"
+        if r.point > 1:
+            return f"it was a bit more often the passenger ({passengers} out of 100)"
+        return f"it was a bit more often the driver ({100 - passengers} out of 100)"
+
+    _note = ""
     if interaction_adj.ci_lo > 0:
-        _seat = "So maybe yes."
+        # The comparison is with men, so name them when two women alone point the other way.
+        _answer = ("Maybe a little." if female_adj.point > 1
+                   else "Maybe a little worse than for men.")
     elif interaction_adj.ci_hi < 0:
-        _seat = "So it looks less bad for women."
+        _answer = "It looks less bad than for men."
     else:
-        _seat = ("The two are too close to tell them apart. With this little data that does not "
+        _answer = "I can't tell."
+        _note = (" The two are too close to tell them apart. With this little data that does not "
                  "mean there is no difference.")
     if (clear(interaction_adj, 0) and _row_headline_safe(interaction_cmp)
             and not clear(interaction_cmp, 0)):
-        _seat += (f" But if I only take people at most {AGE_COMPARABLE_GAP} years apart in "
-                  f"age, there may be no difference.")
-    st.markdown(f"For this I compared cars with two men and cars with two women, again only crashes "
-                f"where exactly one of the two died. Corrected for age, it was the passenger in "
-                f"{per_100(male_adj.point):.0f} out of 100 with two men and in "
-                f"{per_100(female_adj.point):.0f} out of 100 with two women. {_seat}")
+        _smaller = ("gets smaller and " if abs(interaction_cmp.point) < abs(interaction_adj.point)
+                    else "")
+        _note = (f" But if I only compare people of a similar age, at most {AGE_COMPARABLE_GAP} "
+                 f"years apart, the difference {_smaller}could be just chance.")
+    st.markdown(f"{_answer} Here I looked at cars with two men or two women in the front, where "
+                f"exactly one of them died. With two men {_who(male_adj)}. With two women "
+                f"{_who(female_adj)}.{_note}")
     st.altair_chart(split_chart(
         [(label, r.point, r.ci_lo, r.ci_hi, True)
          for label, r in (("two men", male_adj), ("two women", female_adj))],
         "passengers", "drivers", VIOLET), width="stretch")
-    st.caption(f"Crashes from {span[0]} to {span[1]}. This is the weakest result on this page, "
+    st.caption(f"Crashes from {span[0]} to {span[1]}, corrected for age. This is the weakest result on this page, "
                f"because the men and the women here were in different crashes.")
 else:
     st.info("There is not enough data to answer this.")

@@ -647,9 +647,11 @@ if samesex_ok:
 
     _note = ""
     if interaction_adj.ci_lo > 0:
-        _answer = "Maybe a little."
+        # The comparison is with men, so name them when two women alone point the other way.
+        _answer = ("Maybe a little." if female_adj.point > 1
+                   else "Maybe a little worse than for men.")
     elif interaction_adj.ci_hi < 0:
-        _answer = "It doesn't look like it."
+        _answer = "It looks less bad than for men."
     else:
         _answer = "I can't tell."
         _note = (" The two are too close to tell them apart. With this little data that does not "

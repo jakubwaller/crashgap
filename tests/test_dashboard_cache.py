@@ -152,3 +152,11 @@ def test_passenger_section_names_who_died_more_often(tmp_path, monkeypatch):
     assert ("With two men it was a bit more often the driver (52 out of 100). With two women it "
             "was a bit more often the passenger (53 out of 100).") in text
     assert "the difference gets smaller and could be just chance" in text
+    assert "Maybe a little. Here" in text
+
+    # Both groups above 1, but less so for women: the answer has to name the comparison.
+    conn.execute("UPDATE results SET point = -0.2, ci_lo = -0.3, ci_hi = -0.1 WHERE estimand = "
+                 "'fars_samesex_seatsex_interaction_ageadj_frontal_core'")
+    conn.commit()
+    text = _text(AppTest.from_file(APP, default_timeout=60).run())
+    assert "It looks less bad than for men. Here" in text

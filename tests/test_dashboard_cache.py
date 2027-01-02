@@ -68,7 +68,7 @@ def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
     assert f"{adjusted:.2f} [" in at.table[0].value.to_string()
     # Two men and two women die alike here: the null note must not be taken back.
     assert "does not mean there is no difference" in _text(at)
-    assert "there may be no difference" not in _text(at)
+    assert "could be just chance" not in _text(at)
     # st.dataframe is a canvas grid: on a phone a sideways swipe reorders its columns.
     assert not at.dataframe and len(at.table) >= 4
     counts = next(t.value for t in at.table if "n_discordant_pairs" in t.value)
@@ -134,3 +134,21 @@ def test_a_headline_without_an_interval_is_no_result(tmp_path, monkeypatch):
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
     assert "No results yet" in at.warning[0].value
+
+
+def test_passenger_section_names_who_died_more_often(tmp_path, monkeypatch):
+    conn = _analyzed_db(tmp_path, monkeypatch)
+    for name, row in {
+        "seat_effect_male_ageadj_frontal_core": (0.906, 0.862, 0.952),
+        "seat_effect_female_ageadj_frontal_core": (1.116, 1.038, 1.2),
+        "seatsex_interaction_ageadj_frontal_core": (0.209, 0.121, 0.296),
+        "seatsex_interaction_ageadj_agecomparable_frontal_core": (0.092, -0.013, 0.198),
+    }.items():
+        done = conn.execute("UPDATE results SET point = ?, ci_lo = ?, ci_hi = ? WHERE estimand = ?",
+                            (*row, f"fars_samesex_{name}"))
+        assert done.rowcount
+    conn.commit()
+    text = _text(AppTest.from_file(APP, default_timeout=60).run())
+    assert ("With two men it was a bit more often the driver (52 out of 100). With two women it "
+            "was a bit more often the passenger (53 out of 100).") in text
+    assert "the difference gets smaller and could be just chance" in text

@@ -49,6 +49,10 @@ def _analyzed_db(tmp_path, monkeypatch):
     return conn
 
 
+def _text(at) -> str:
+    return " ".join(m.value for m in at.markdown)
+
+
 def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
     conn = _analyzed_db(tmp_path, monkeypatch)
     points = pd.read_sql_query("SELECT estimand, point FROM results", conn).set_index(
@@ -59,8 +63,9 @@ def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
 
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception and not at.warning
-    assert at.metric[0].value == f"{adjusted:.2f}×"
-    assert f"**{adjusted:.2f} times**" in " ".join(m.value for m in at.markdown)
+    # Odds of a to 1 are a/(1+a) of the pairs, e.g. 1.5 is 60 out of 100.
+    assert f"**{100 * adjusted / (1 + adjusted):.0f} out of 100**" in _text(at)
+    assert f"{adjusted:.2f} [" in at.table[0].value.to_string()
     # st.dataframe is a canvas grid: on a phone a sideways swipe reorders its columns.
     assert not at.dataframe and len(at.table) >= 4
     counts = next(t.value for t in at.table if "n_discordant_pairs" in t.value)
@@ -77,7 +82,7 @@ def test_survey_rows_with_the_same_year_span_do_not_hide_the_fars_rows(tmp_path,
 
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception and not at.warning
-    assert at.metric
+    assert "out of 100**" in _text(at)
 
 
 def test_a_later_improvement_needs_the_same_band_in_all_three_fits(tmp_path, monkeypatch):
@@ -93,15 +98,19 @@ def test_a_later_improvement_needs_the_same_band_in_all_three_fits(tmp_path, mon
     def page() -> str:
         at = AppTest.from_file(APP, default_timeout=60).run()
         assert not at.exception
-        return " ".join(m.value for m in at.markdown)
+        return _text(at)
 
     for suffix in suffixes:
         set_band(old, suffix, 2.0, 2.2)
         for band in (mid, *later):
             set_band(band, suffix, 1.0, 1.2)
     set_band(later[-1], suffixes[0], 0.5, 0.7)
-    assert "newer cars show no further improvement" in page()
+    assert "I don't see any further improvement" in page()
+
+    set_band(later[-1], suffixes[0], 1.15, 1.4)
+    set_band(later[0], suffixes[0], 1.1, 1.3)
+    assert "look higher again, but not clearly. The newest one goes from 53 down to 50" in page()
 
     for suffix in suffixes:
         set_band(later[-1], suffix, 0.5, 0.7)
-    assert "it got better again after that" in page()
+    assert "Some newer cars are better still" in page()

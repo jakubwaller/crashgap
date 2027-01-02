@@ -98,8 +98,10 @@ def load_results(db_path: str, fars_years: str) -> pd.DataFrame:
             conn, params={"w": fars_years})
         v1 = pd.read_sql_query(
             "SELECT * FROM results WHERE estimand NOT LIKE 'fars_doublepair%' "
+            "AND estimand NOT LIKE '%_svylogit_%' "
             "AND fars_years = :w AND run_ts = (SELECT MAX(run_ts) FROM results "
-            "WHERE estimand NOT LIKE 'fars_doublepair%' AND fars_years = :w)",
+            "WHERE estimand NOT LIKE 'fars_doublepair%' "
+            "AND estimand NOT LIKE '%_svylogit_%' AND fars_years = :w)",
             conn, params={"w": fars_years})
         return pd.concat([v0, v1], ignore_index=True)
     finally:
@@ -250,9 +252,9 @@ def load_samesex_interaction(db_path: str, fars_years: str,
 @st.cache_data
 def load_severity(db_path: str) -> pd.DataFrame:
     """Latest analyze_v2 run: every {ciss,nass}_svylogit_* row, with the
-    cohort_def JSON parsed into columns the section below reads. v2 rows
-    carry their own source year spans in fars_years, so they never collide
-    with the FARS window loads above."""
+    cohort_def JSON parsed into columns the section below reads. A v2 source
+    year span in fars_years can equal a FARS window, so load_results excludes
+    these rows by name."""
     if not Path(db_path).exists():
         return pd.DataFrame()
     conn = sqlite3.connect(db_path)
@@ -274,8 +276,8 @@ def load_severity(db_path: str) -> pd.DataFrame:
 
 def trend_reading(results: pd.DataFrame) -> dict | None:
     """What the three band specifications say together. `drop`: 2000s cars sit
-    below older cars with intervals apart in every one of them. `further`: a
-    later band sits below the 2000s that way in at least one."""
+    below older cars with intervals apart in every one of them. `further`: the
+    same later band sits below the 2000s that way in every one of them."""
     old, mid, *later = [f"{lo}-{hi}" for lo, hi in MOD_YEAR_BANDS]
     specs = [_band_rows(results, "core", suffix) for suffix in
              ("", "_separatenuisance", f"_vehage{VEHICLE_AGE_MAX}")]
@@ -290,7 +292,7 @@ def trend_reading(results: pd.DataFrame) -> dict | None:
     return {
         "old": [r.point[old] for r in specs], "mid": [r.point[mid] for r in specs],
         "drop": all(r.ci_lo[old] > r.ci_hi[mid] for r in specs),
-        "further": any(r.ci_hi[b] < r.ci_lo[mid] for r in specs for b in later),
+        "further": any(all(r.ci_hi[b] < r.ci_lo[mid] for r in specs) for b in later),
         "newest_shared": specs[0].loc[later[-1]], "newest_own": specs[1].loc[later[-1]],
         "seat_oldest": seat.loc[prefix.format(old)] if prefix.format(old) in seat.index else None,
         "seat_newest": (seat.loc[prefix.format(later[-1])]
@@ -610,8 +612,8 @@ with st.expander("The counts, and what changes with the crash type"):
                     f"{_headon.point:.2f} times as often as the driver there.")
     if close_age is not None:
         st.markdown(f"Age moves the number a lot, so it matters how it is "
-                    f"modelled. With only pairs within {AGE_COMPARABLE_GAP} years of age, where "
-                    f"the model has little to correct, the headline number is {fmt(close_age)}.")
+                    f"modelled. Counting only pairs within {AGE_COMPARABLE_GAP} years of age, and "
+                    f"still adjusting for age, the headline number is {fmt(close_age)}.")
 
 st.subheader("Does the gap shrink as cars get newer?")
 condlogit_bands = load_condlogit_bands(DB_PATH, FULL, span)
@@ -640,8 +642,9 @@ with st.expander("The trend in detail"):
             f"three fits and 2000s cars at {min(_mid):.2f} to {max(_mid):.2f}. "
             + ("The intervals do not overlap in any of the three. " if trend_facts["drop"]
                else "The intervals overlap in at least one of them. ")
-            + ("At least one later band sits clearly below the 2000s." if trend_facts["further"]
-               else "No later band sits clearly below the 2000s."))
+            + ("At least one later band sits clearly below the 2000s in all three."
+               if trend_facts["further"]
+               else "No later band sits clearly below the 2000s in all three."))
     st.markdown("NHTSA's own study of frontal crashes "
                 "([Noh et al. 2022](https://crashstats.nhtsa.dot.gov/Api/Public/ViewPublication/813358.pdf), "
                 "Table C) puts women's extra fatality risk at 16.2% in 1960–1999 cars, 8.3% in "
@@ -1011,7 +1014,7 @@ with st.expander("Cohort definition (serialized, as stored with the result)"):
 with st.expander("All estimands from the latest runs (both windows)"):
     table = pd.concat([load_results(DB_PATH, MODERN), load_results(DB_PATH, FULL)],
                       ignore_index=True).drop_duplicates(subset=["estimand", "fars_years"])
-    table["n_discordant_pairs"] = table.cohort_def.apply(_discordant_count)
+    table["n_discordant_pairs"] = table.cohort_def.apply(_discordant_count).astype("Int64")
     table = table[["estimand", "fars_years", "point", "ci_lo", "ci_hi", "n_pairs",
                    "n_discordant_pairs", "n_crashes"]]
     st.download_button("Download as CSV", table.to_csv(index=False), "crashgap-estimands.csv",

@@ -6,7 +6,7 @@ import pandas as pd
 from conftest import add_crash, add_pairs, add_samesex_pairs
 from streamlit.testing.v1 import AppTest
 
-from crashgap.analysis import MOD_YEAR_BANDS, analyze, analyze_v1
+from crashgap.analysis import MOD_YEAR_BANDS, VEHICLE_AGE_MAX, analyze, analyze_v1
 from crashgap.db import connect
 
 APP = str(Path(__file__).resolve().parent.parent / "dashboard" / "app.py")
@@ -25,7 +25,7 @@ def test_loaders_rerun_when_the_db_file_changes(tmp_path, monkeypatch):
     assert "No results yet" in at.warning[0].value
 
 
-def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
+def _analyzed_db(tmp_path, monkeypatch):
     """She dies 1.5 times as often at equal age, but she is also the younger
     one in most pairs, so the count that ignores age reads lower."""
     db = tmp_path / "crashgap.db"
@@ -46,6 +46,11 @@ def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
                                      passenger_died=1 - driver_died)
     analyze(conn, (2022, 2022), reps=50)
     analyze_v1(conn, (2022, 2022), reps=50)
+    return conn
+
+
+def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
+    conn = _analyzed_db(tmp_path, monkeypatch)
     points = pd.read_sql_query("SELECT estimand, point FROM results", conn).set_index(
         "estimand").point
     adjusted = points["fars_condlogit_sex_effect_frontal_core_pooled"]
@@ -58,3 +63,45 @@ def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
     assert f"**{adjusted:.2f} times**" in " ".join(m.value for m in at.markdown)
     # st.dataframe is a canvas grid: on a phone a sideways swipe reorders its columns.
     assert not at.dataframe and len(at.table) >= 4
+    counts = next(t.value for t in at.table if "n_discordant_pairs" in t.value)
+    assert any(counts.n_discordant_pairs) and not any(
+        v.endswith(".0") for v in counts.n_discordant_pairs)
+
+
+def test_survey_rows_with_the_same_year_span_do_not_hide_the_fars_rows(tmp_path, monkeypatch):
+    conn = _analyzed_db(tmp_path, monkeypatch)
+    conn.execute(
+        "INSERT INTO results (run_ts, git_commit, estimand, fars_years, cohort_def)"
+        " VALUES ('9999', 'x', 'ciss_svylogit_mais3_base', '2022-2022', '{\"df\": 5}')")
+    conn.commit()
+
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception and not at.warning
+    assert at.metric
+
+
+def test_a_later_improvement_needs_the_same_band_in_all_three_fits(tmp_path, monkeypatch):
+    conn = _analyzed_db(tmp_path, monkeypatch)
+    old, mid, *later = [f"{lo}-{hi}" for lo, hi in MOD_YEAR_BANDS]
+    suffixes = ("", "_separatenuisance", f"_vehage{VEHICLE_AGE_MAX}")
+
+    def set_band(band, suffix, lo, hi):
+        conn.execute("UPDATE results SET point = ?, ci_lo = ?, ci_hi = ? WHERE estimand = ?",
+                     (lo, lo, hi, f"fars_condlogit_sex_effect_frontal_core_band_{band}{suffix}"))
+        conn.commit()
+
+    def page() -> str:
+        at = AppTest.from_file(APP, default_timeout=60).run()
+        assert not at.exception
+        return " ".join(m.value for m in at.markdown)
+
+    for suffix in suffixes:
+        set_band(old, suffix, 2.0, 2.2)
+        for band in (mid, *later):
+            set_band(band, suffix, 1.0, 1.2)
+    set_band(later[-1], suffixes[0], 0.5, 0.7)
+    assert "newer cars show no further improvement" in page()
+
+    for suffix in suffixes:
+        set_band(later[-1], suffix, 0.5, 0.7)
+    assert "it got better again after that" in page()

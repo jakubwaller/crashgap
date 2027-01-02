@@ -13,7 +13,15 @@ cd "$(dirname "$0")/.."
 
 DB=data/crashgap.db
 NEW=data/crashgap.refresh.db
+# One refresh at a time. The kernel drops the lock when the script ends, however
+# it ends. perl, because macOS has no flock(1). The lock file stays.
+exec 9>data/refresh.lock
+perl -MFcntl=:flock -e 'open F, ">&=9" and flock F, LOCK_EX | LOCK_NB or exit 1' \
+    || { echo "Another refresh is running." >&2; exit 1; }
+# Only after the lock: a refused run must not delete the first run's files.
 trap 'rm -f "$NEW" "$NEW-journal"' EXIT
+# A journal left by a killed run would be replayed into the fresh copy.
+rm -f "$NEW" "$NEW-journal"
 cp -p "$DB" "$NEW"
 
 LAST_YEAR=$(($(date +%Y) - 1))

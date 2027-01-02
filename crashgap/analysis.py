@@ -1073,8 +1073,8 @@ def analyze_v1(conn: sqlite3.Connection, years: tuple[int, int], reps: int = 200
             years, frontal, pooled_fit.odds_ratio("x_const"), pooled_fit.or_ci("x_const"),
             pooled_fit.n_pairs, pooled_fit.n_discordant_pairs, crashes_all)
 
-        # Fragility check for the headline: the same fit on pairs close in age,
-        # where the age curve has little to correct.
+        # Fragility check for the headline: the same fit on pairs close in age.
+        # Age still matters there, so the adjustment stays in.
         occ_cmp = age_comparable_occupants(occ)
         cmp_fit = condlogit_pooled(occ_cmp)
         write_result_v1(

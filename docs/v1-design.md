@@ -555,3 +555,16 @@ Supersedes the headline choice in sections 8 and 13 and the 5.8% comparison in s
   `fars_condlogit_seat_effect_rightfront_frontal_{v}_band_{band}_separatenuisance`.
 - **Ingest replaces a year** instead of upserting it, so cases dropped in a revised release leave
   the analysis. `deploy/refresh.sh` works on a copy of the DB and swaps it in at the end.
+
+## 15. Plain-language page (2027-01-02)
+
+Supersedes the tiles in sections 8 and 14. The estimates do not change.
+
+- **The page shows FARS odds ratios as "out of 100".** In pairs with exactly one death an
+  odds ratio `r` means the woman is the one who died in `100 * r / (1 + r)` of 100, so 1.18 reads
+  as 54 to 46 and no difference reads as 50 to 50. The injury numbers stay odds ratios, because
+  they do not come from such pairs.
+- **The chart with the steps nothing / seat / seat and age is gone.** Its three rows are a table in
+  the details now.
+- **All technical text sits under "Details" at the bottom.** The power floor, the null reading and
+  the weaker same-sex design are still said next to the numbers.

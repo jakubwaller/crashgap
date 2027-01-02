@@ -15,7 +15,7 @@ def test_the_installed_streamlit_page_gets_the_preview(tmp_path):
     shutil.copy(Path(streamlit.__file__).parent / "static" / "index.html", tmp_path)
     patch(tmp_path)
     html = (tmp_path / "index.html").read_text(encoding="utf-8")
-    assert "<title>CrashGap</title>" in html and "/preview.png" in html
+    assert "<title>CrashGap</title>" in html and "/preview.png?v=" in html
     assert (tmp_path / "preview.png").exists()
     with pytest.raises(SystemExit):
         patch(tmp_path)

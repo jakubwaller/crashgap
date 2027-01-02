@@ -66,6 +66,9 @@ def test_page_leads_with_the_age_adjusted_ratio(tmp_path, monkeypatch):
     # Odds of a to 1 are a/(1+a) of the pairs, e.g. 1.5 is 60 out of 100.
     assert f"**{100 * adjusted / (1 + adjusted):.0f} out of 100**" in _text(at)
     assert f"{adjusted:.2f} [" in at.table[0].value.to_string()
+    # Two men and two women die alike here: the null note must not be taken back.
+    assert "does not mean there is no difference" in _text(at)
+    assert "there may be no difference" not in _text(at)
     # st.dataframe is a canvas grid: on a phone a sideways swipe reorders its columns.
     assert not at.dataframe and len(at.table) >= 4
     counts = next(t.value for t in at.table if "n_discordant_pairs" in t.value)
@@ -114,3 +117,10 @@ def test_a_later_improvement_needs_the_same_band_in_all_three_fits(tmp_path, mon
     for suffix in suffixes:
         set_band(later[-1], suffix, 0.5, 0.7)
     assert "Some newer cars are better still" in page()
+
+    for suffix in suffixes:
+        set_band(mid, suffix, 2.0, 2.2)
+    assert "I don't see a clear improvement" in page()
+
+    set_band(old, suffixes[1], None, None)
+    assert "There is not enough data to answer this" in page()

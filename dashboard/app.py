@@ -367,6 +367,7 @@ def join(items: list[str]) -> str:
 BLUE = "#257de0"
 VIOLET = "#6a4ce2"  # passengers, so they are not read as the women above
 GRAY = "#77756f"
+LOW_POWER = "#4f4d49"
 
 
 def per_100(odds: float) -> float:
@@ -382,29 +383,27 @@ def split_chart(rows: list[tuple[str, float, float, float, bool]], one: str, oth
                 color: str = BLUE) -> alt.Chart:
     """One bar per row, 100 crashes long, split by who died. Rows are (label,
     odds, CI low, CI high, enough data). The white line is the 95% interval of
-    the split, the dashed one is 50 to 50. Rows without enough data fade."""
+    the split, the dashed one is 50 to 50. Rows without enough data are all grey."""
     halves, ranges = [], []
     for label, odds, lo, hi, ok in rows:
         n = round(per_100(odds))
-        tip = {"row": label, "odds": odds, "range": span_100(lo, hi), "ok": ok}
-        halves.append({**tip, "start": 0, "end": per_100(odds), "who": one, "text": f"{n} {one}"})
-        halves.append({**tip, "start": per_100(odds), "end": 100, "who": other,
-                       "text": f"{100 - n} {other}"})
+        tip = {"row": label, "odds": odds, "range": span_100(lo, hi)}
+        halves.append({**tip, "start": 0, "end": per_100(odds), "text": f"{n} {one}",
+                       "fill": color if ok else LOW_POWER})
+        halves.append({**tip, "start": per_100(odds), "end": 100, "text": f"{100 - n} {other}",
+                       "fill": GRAY})
         ranges.append({**tip, "lo": per_100(lo), "hi": per_100(hi)})
     df = pd.DataFrame(halves)
     df["middle"] = (df.start + df.end) / 2
     y = alt.Y("row:N", title=None, sort=None,
               axis=alt.Axis(labelLimit=160, ticks=False, domain=False) if len(rows) > 1 else None)
-    faded = alt.condition(alt.datum.ok, alt.value(1.0), alt.value(0.45))
     tooltip = [alt.Tooltip("text:N", title="died"),
                alt.Tooltip("range:N", title=f"{one}, 95% interval"),
                alt.Tooltip("odds:Q", format=".2f", title="odds ratio")]
     bars = alt.Chart(df).mark_bar(size=34).encode(
         x=alt.X("start:Q", title="out of 100 deaths", scale=alt.Scale(domain=[0, 100]),
                 axis=alt.Axis(values=[0, 50, 100], grid=False)),
-        x2="end:Q", y=y, opacity=faded, tooltip=tooltip,
-        color=alt.Color("who:N", legend=None, scale=alt.Scale(domain=[one, other],
-                                                              range=[color, GRAY])))
+        x2="end:Q", y=y, tooltip=tooltip, color=alt.Color("fill:N", scale=None))
     text = alt.Chart(df).mark_text(color="white", fontSize=15, fontWeight="bold").encode(
         x="middle:Q", y=y, text="text:N", tooltip=tooltip)
     interval = alt.Chart(pd.DataFrame(ranges)).mark_rule(color="white", strokeWidth=3).encode(
@@ -552,7 +551,8 @@ st.altair_chart(split_chart([("", female.point, female.ci_lo, female.ci_hi, True
                             "women", "men"), width="stretch")
 st.caption(f"The dashed line is 50 to 50. The short white line is the margin of error, "
            f"{women_range} women."
-           + ("" if clear(female) else " That includes 50, so there may be no difference.")
+           + (" That includes 50, so there may be no difference."
+              if round(per_100(female.ci_lo)) <= 50 <= round(per_100(female.ci_hi)) else "")
            + f" Based on {_discordant_count(female.cohort_def):,} deaths.")
 
 _passenger = 100 * split.n_pairs_she_passenger / split.n_pairs
@@ -585,8 +585,11 @@ if trend_facts and trend_facts["drop"]:
             if _refit < _newest:
                 _trend += (f" The newest one goes from {_newest} down to {_refit} if I calculate "
                            f"it a bit differently.")
+elif trend_facts:
+    _trend = ("I don't see a clear improvement from cars built before 2000 to cars from the 2000s."
+              + (" Some newer cars are better, though." if trend_facts["further"] else ""))
 else:
-    _trend = "I don't see a clear change between older and newer cars."
+    _trend = "There is not enough data to answer this."
 st.markdown(_trend)
 if not bands.empty:
     st.altair_chart(split_chart(
@@ -595,7 +598,7 @@ if not bands.empty:
     st.caption(f"The bars show when the car was built, again corrected for age and seat. I used "
                f"crashes from {span[0]} to {span[1]} here to have enough older cars."
                + ("" if bands.headline_safe.all()
-                  else " Faded bars have too little data to trust."))
+                  else " All-grey bars have too little data to trust."))
 
 st.subheader("Is the passenger seat worse for women?")
 samesex = load_samesex_interaction(DB_PATH, FULL)
@@ -639,13 +642,14 @@ if samesex_ok:
     else:
         _seat = ("The two are too close to tell them apart. With this little data that does not "
                  "mean there is no difference.")
-    if _row_headline_safe(interaction_cmp) and not clear(interaction_cmp, 0):
+    if (clear(interaction_adj, 0) and _row_headline_safe(interaction_cmp)
+            and not clear(interaction_cmp, 0)):
         _seat += (f" But if I only take people at most {AGE_COMPARABLE_GAP} years apart in "
                   f"age, there may be no difference.")
-    st.markdown(f"For this I compared cars with two men and cars with two women. Corrected for age, "
-                f"the passenger is the one who dies in {per_100(male_adj.point):.0f} out of 100 "
-                f"crashes with two men and in {per_100(female_adj.point):.0f} out of 100 with two "
-                f"women. {_seat}")
+    st.markdown(f"For this I compared cars with two men and cars with two women, again only crashes "
+                f"where exactly one of the two died. Corrected for age, it was the passenger in "
+                f"{per_100(male_adj.point):.0f} out of 100 with two men and in "
+                f"{per_100(female_adj.point):.0f} out of 100 with two women. {_seat}")
     st.altair_chart(split_chart(
         [(label, r.point, r.ci_lo, r.ci_hi, True)
          for label, r in (("two men", male_adj), ("two women", female_adj))],
@@ -664,8 +668,10 @@ if not sev.empty:
         r = _dv.get((source, "mais3plus"))
         if not _sev_ok(r):
             return "there is too little data to say"
+        _note = (", and 1 means no difference"
+                 if round(r.ci_lo, 1) <= 1 <= round(r.ci_hi, 1) else "")
         return (f"it is {r.point:.1f} times a man's (margin of error {r.ci_lo:.1f} to "
-                f"{r.ci_hi:.1f}{'' if clear(r) else ', and 1 means no difference'})")
+                f"{r.ci_hi:.1f}{_note})")
 
     st.subheader("What about injuries?")
     st.markdown(f"Everything above is only about who died. Two other US datasets also say how "

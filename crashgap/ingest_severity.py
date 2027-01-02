@@ -16,10 +16,10 @@ import zipfile
 from pathlib import Path
 
 import pandas as pd
-import requests
 
 from . import severity_codebook as scb
-from .db import insert_frame
+from .db import replace_year
+from .ingest import fetch
 
 CISS_URL = "https://static.nhtsa.gov/nhtsa/downloads/CISS/{year}/CISS_{year}_CSV_files.zip"
 NASS_TABLE_URLS = (
@@ -38,24 +38,6 @@ SEV_COLUMNS = [
     "height", "body_weight", "bmi", "mais", "mais08",
     "body_typ", "mod_year", "dv_total", "is_frontal",
 ]
-
-
-def _download(url: str, dest: Path) -> bool:
-    """Fetch url to dest unless cached; False on 404 (caller tries the next
-    layout), raise on anything else."""
-    if dest.exists():
-        return True
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with requests.get(url, stream=True, timeout=300) as resp:
-        if resp.status_code == 404:
-            return False
-        resp.raise_for_status()
-        tmp = dest.with_suffix(dest.suffix + ".part")
-        with open(tmp, "wb") as fh:
-            for chunk in resp.iter_content(chunk_size=1 << 20):
-                fh.write(chunk)
-        tmp.rename(dest)
-    return True
 
 
 # --------------------------------------------------------------------------
@@ -193,15 +175,15 @@ def load_ciss_year(conn: sqlite3.Connection, year: int, zip_file: Path | str) ->
         "is_frontal": df["is_frontal"],
     })
     frame = _finish(out, "ciss", year)
-    return insert_frame(conn, "sev_occupant", SEV_COLUMNS,
-                        list(frame.itertuples(index=False, name=None)))
+    rows = list(frame.itertuples(index=False, name=None))
+    return replace_year(conn, "ciss", year, {"sev_occupant": (SEV_COLUMNS, rows)})["sev_occupant"]
 
 
 def ingest_ciss(conn: sqlite3.Connection, years: list[int],
-                data_dir: Path | str) -> None:
+                data_dir: Path | str, force: bool = False) -> None:
     for year in years:
         dest = ciss_zip_path(Path(data_dir), year)
-        if not _download(CISS_URL.format(year=year), dest):
+        if not fetch(CISS_URL.format(year=year), dest, force):
             print(f"ciss {year}: not published (404), skipped")
             continue
         n = load_ciss_year(conn, year, dest)
@@ -222,12 +204,12 @@ def fetch_nass_table(year: int, table: str, data_dir: Path) -> Path:
     if dest.exists():
         return dest
     for pattern in NASS_TABLE_URLS:
-        if _download(pattern.format(year=year, table=table), dest):
+        if fetch(pattern.format(year=year, table=table), dest):
             return dest
     # bundle fallback (2000 ships only PCSAS.zip)
     for pattern in NASS_BUNDLE_URLS:
         bundle = Path(data_dir) / "nass" / f"bundle_{year}.zip"
-        if _download(pattern.format(year=year), bundle):
+        if fetch(pattern.format(year=year), bundle):
             with zipfile.ZipFile(bundle) as zf:
                 member = next((m for m in zf.namelist()
                                if m.lower().rsplit("/", 1)[-1] == f"{table}.sas7bdat"), None)
@@ -277,8 +259,8 @@ def load_nass_year(conn: sqlite3.Connection, year: int, data_dir: Path | str) ->
         "is_frontal": df["is_frontal"],
     })
     frame = _finish(out, "nass", year)
-    return insert_frame(conn, "sev_occupant", SEV_COLUMNS,
-                        list(frame.itertuples(index=False, name=None)))
+    rows = list(frame.itertuples(index=False, name=None))
+    return replace_year(conn, "nass", year, {"sev_occupant": (SEV_COLUMNS, rows)})["sev_occupant"]
 
 
 def ingest_nass(conn: sqlite3.Connection, years: list[int],

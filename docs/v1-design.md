@@ -525,3 +525,33 @@ superseded — the dashboard and README carry the new framing):
 **Runtime contract change:** `analyze-v1` now writes 84 rows per run (was 69), and the canonical
 refresh is four runs — `analyze` + `analyze-v1` for the modern window and for the full window
 (`deploy/refresh.sh`).
+
+## 14. Headline and wording amendments (2026-12-30)
+
+Supersedes the headline choice in sections 8 and 13 and the 5.8% comparison in section 13.
+
+- **The headline is the age-adjusted row.** Up to now the tiles showed v0's seat split: female
+  1.041 [0.985-1.101], seat 1.108 [1.047-1.171] on FARS 2015-2024 core. With age in the model the
+  same pairs give female 1.184 [1.114-1.258] and seat 1.051 [0.990-1.117], so leaving age out
+  hid most of the female effect and credited part of it to the seat. She is the younger one in
+  60% of the pairs; the fitted age curve alone would put the seat-split ratio at 0.90.
+  Tiles: `fars_condlogit_sex_effect_frontal_core_pooled` and
+  `fars_condlogit_seat_effect_rightfront_frontal_core`.
+- **How much depends on the age model.** Female effect, same window: linear 1.154, quadratic
+  1.184, piecewise 1.185, age classes 1.152; pairs within 2, 5, 10 and 20 years 1.174, 1.126,
+  1.140, 1.169. Every interval excludes 1. The 10-year cut is now a ledger row.
+- **These are odds ratios.** Pairs where both died drop out. Evans' method counts all deaths,
+  which gives 1.026 where the seat split gives 1.041. The page no longer calls the number a
+  relative risk or Evans' estimate.
+- **The 5.8% comparison was wrong.** In NHTSA's report (DOT HS 813 358) 5.8% belongs to a subset
+  (belted, newest restraints), while the 19.9% it was set against covers all 1960-1999 vehicles
+  in all crash directions. The frontal rows of Table C read 16.2 +/- 2.0 (1960-1999), 8.3 +/- 4.2
+  (2000-2009) and 7.4 +/- 8.2 (2010-2020): the same drop and then no clear change that section
+  13 found.
+- **Intervals on the page come from the ledger only.** The page used to rerun the bootstrap with
+  fewer replicates, so one estimate showed two different intervals.
+- **Runtime contract:** `analyze-v1` writes 99 rows per run (was 84). New per frontal cut:
+  `fars_condlogit_sex_effect_frontal_{v}_pooled_agecomparable` and
+  `fars_condlogit_seat_effect_rightfront_frontal_{v}_band_{band}_separatenuisance`.
+- **Ingest replaces a year** instead of upserting it, so cases dropped in a revised release leave
+  the analysis. `deploy/refresh.sh` works on a copy of the DB and swaps it in at the end.

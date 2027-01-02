@@ -136,8 +136,8 @@ def cohort_def(frontal: str) -> str:
             "light_vehicle": f"BODY_TYP in [{sql_in(BODY_TYP_LIGHT_VEHICLE)}]",
             "age": f"{AGE_MIN}-{AGE_MAX} (Atwood/Noh/Craig 2023 window)",
             "outcome": "INJ_SEV=4 fatal vs 0-3 survived; 5/6/9 excluded",
-            "design": "Evans double-pair: vehicles with exactly one eligible male "
-                      "and one eligible female; RR from discordant pairs",
+            "design": "Double pair: vehicles with exactly one eligible male and one "
+                      "eligible female; odds ratio from discordant pairs",
         },
         sort_keys=True,
     )

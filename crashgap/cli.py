@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ingest.add_argument("--years", default="2000-2024", help="e.g. 2000-2024 or 2022")
     p_ingest.add_argument("--data-dir", default=DEFAULT_RAW,
                           help=f"where zips are cached (default {DEFAULT_RAW})")
+    p_ingest.add_argument("--force", action="store_true",
+                          help="download again even if the zip is cached (NHTSA revises old years)")
 
     p_analyze = sub.add_parser("analyze", help="run the double-pair estimates")
     p_analyze.add_argument("--years", default="2000-2024")
@@ -56,12 +58,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_sev = sub.add_parser("ingest-severity",
                            help="download + load CISS and NASS-CDS into sev_occupant")
-    p_sev.add_argument("--ciss-years", default="2017-2024",
-                       help="e.g. 2017-2024, or 'none'")
+    p_sev.add_argument("--ciss-years", default="2017-2025",
+                       help="e.g. 2017-2025, or 'none'")
     p_sev.add_argument("--nass-years", default="2000-2015",
                        help="e.g. 2000-2015, or 'none'")
     p_sev.add_argument("--data-dir", default=DEFAULT_RAW,
                        help=f"where raw files are cached (default {DEFAULT_RAW})")
+    p_sev.add_argument("--force", action="store_true",
+                       help="download the CISS zips again even if cached (NASS-CDS is final)")
 
     sub.add_parser("analyze-v2",
                    help="run the design-weighted severity estimates (CISS + NASS-CDS)")
@@ -76,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         from .ingest import ingest_years
         years = parse_years(args.years)
         conn = connect(args.db)
-        ingest_years(conn, years, args.data_dir)
+        ingest_years(conn, years, args.data_dir, force=args.force)
     elif args.command == "analyze":
         from .analysis import analyze, by_model_year_band
         years = parse_years(args.years)
@@ -115,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         from .ingest_severity import ingest_ciss, ingest_nass
         conn = connect(args.db)
         if args.ciss_years != "none":
-            ingest_ciss(conn, parse_years(args.ciss_years), args.data_dir)
+            ingest_ciss(conn, parse_years(args.ciss_years), args.data_dir, force=args.force)
         if args.nass_years != "none":
             ingest_nass(conn, parse_years(args.nass_years), args.data_dir)
     elif args.command == "analyze-v2":

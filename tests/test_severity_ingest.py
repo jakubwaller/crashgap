@@ -7,8 +7,9 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from crashgap.db import insert_frame
+from crashgap.db import insert_frame, replace_year
 from crashgap.ingest_severity import (
     SEV_COLUMNS,
     belted_flag,
@@ -159,6 +160,24 @@ def test_analyze_v2_writes_the_full_estimand_contract(conn):
     # planted data has NO female effect: the base ORs must hug 1
     base = rows[rows.estimand == "ciss_svylogit_female_or_mais2plus_frontal_base"]
     assert 0.6 < float(base["point"].iloc[0]) < 1.6
+
+
+def test_a_revised_ciss_year_replaces_only_that_year(conn):
+    _plant_sev_rows(conn, n=20, source="ciss", year=2020)
+    _plant_sev_rows(conn, n=20, source="ciss", year=2021)
+    _plant_sev_rows(conn, n=20, source="nass", year=2020)
+    count = "SELECT COUNT(*) FROM sev_occupant WHERE source = ? AND year = ?"
+    before = {k: conn.execute(count, k).fetchone()[0]
+              for k in (("ciss", 2020), ("ciss", 2021), ("nass", 2020))}
+    columns = SEV_COLUMNS
+    row = conn.execute(f"SELECT {', '.join(columns)} FROM sev_occupant "
+                       "WHERE source = 'ciss' AND year = 2020 LIMIT 1").fetchone()
+    replace_year(conn, "ciss", 2020, {"sev_occupant": (columns, [row])})
+    after = {k: conn.execute(count, k).fetchone()[0] for k in before}
+    assert after == {**before, ("ciss", 2020): 1}
+    with pytest.raises(ValueError, match="keeping the old data"):
+        replace_year(conn, "ciss", 2021, {"sev_occupant": (columns, [])})
+    assert conn.execute(count, ("ciss", 2021)).fetchone()[0] == before[("ciss", 2021)]
 
 
 def test_analyze_v2_skips_absent_sources(conn):

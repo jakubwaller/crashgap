@@ -1,20 +1,20 @@
 """CrashGap dashboard.
 
-Leads with the seat/sex split, never with the pooled ratio. The pooled
-double-pair number is seat-confounded (seat position is the one attribute
-that differs within every pair and it is ~73/27 collinear with sex), so on
-its own it is the number a skeptic dismantles in one query.
+Leads with the female effect at the same seat and the same age. The raw ratio
+mixes in the seat (women are the passenger in about 73% of the pairs) and age
+(she is the younger one in about 60% of them), so it is only shown
+as the first step of the chart that takes the two out.
 
 Two windows, kept apart: the headline reads the modern decade (the newest
-MODERN_WINDOW calendar years ingested), so "does being female raise fatality
-risk in the same crash today" never quietly absorbs 1990s vehicles as more
-history is ingested; the trend and same-sex sections read the full ingested
-span, where the older model-year bands have power. Every number says which
-window it comes from.
+MODERN_WINDOW calendar years ingested), so it never quietly absorbs 1990s
+vehicles as more history is ingested; the trend and same-sex sections read the
+full ingested span, where the older model-year bands have power. Every number
+says which window it comes from.
 
 Each section is a chart or tile plus a few plain sentences. The full prose
 (caveats, specification checks, method) sits in expanders on the same page,
-never in a tooltip.
+never in a tooltip. Numbers in that prose are read from the results table, so
+a refresh updates them; published numbers are the only ones typed in.
 """
 
 from __future__ import annotations
@@ -29,14 +29,18 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from crashgap.analysis import POWER_FLOOR, VEHICLE_AGE_MAX, modern_span
+from crashgap.analysis import (AGE_COMPARABLE_GAP, MOD_YEAR_BANDS, POWER_FLOOR,
+                               VEHICLE_AGE_MAX, modern_span)
 from crashgap.severity_codebook import SEV_EVENT_FLOOR
 
 DB_PATH = os.environ.get("CRASHGAP_DB", "data/crashgap.db")
 
-SEX = "fars_doublepair_sex_effect_frontal_"
-SEAT = "fars_doublepair_seat_effect_rightfront_frontal_"
-POOLED = "fars_doublepair_pooled_f_vs_m_seatconfounded_frontal_"
+# {} is the frontal cut: core, wide or headon
+FEMALE = "fars_condlogit_sex_effect_frontal_{}_pooled"
+FEMALE_CLOSE_AGE = "fars_condlogit_sex_effect_frontal_{}_pooled_agecomparable"
+SEAT = "fars_condlogit_seat_effect_rightfront_frontal_{}"
+FEMALE_NO_AGE = "fars_doublepair_sex_effect_frontal_{}"
+RAW = "fars_doublepair_pooled_f_vs_m_seatconfounded_frontal_{}"
 CONDLOGIT_SEX_BAND = "fars_condlogit_sex_effect_frontal_"
 CONDLOGIT_TREND = "fars_condlogit_sex_trend_slope_frontal_"
 SAMESEX_SEAT = "fars_samesex_seat_effect_"
@@ -51,7 +55,7 @@ def _cache_state() -> dict:
 
 
 # The numbers change only when the DB file does (a refresh), so the loaders below cache until
-# then; an hourly TTL re-ran the ~20 s bootstraps for the first visitor of every hour.
+# then; an hourly TTL re-ran the bootstraps for the first visitor of every hour.
 _db_mtime = os.path.getmtime(DB_PATH) if os.path.exists(DB_PATH) else None
 if _cache_state()["db_mtime"] != _db_mtime:
     st.cache_data.clear()
@@ -94,8 +98,10 @@ def load_results(db_path: str, fars_years: str) -> pd.DataFrame:
             conn, params={"w": fars_years})
         v1 = pd.read_sql_query(
             "SELECT * FROM results WHERE estimand NOT LIKE 'fars_doublepair%' "
+            "AND estimand NOT LIKE '%_svylogit_%' "
             "AND fars_years = :w AND run_ts = (SELECT MAX(run_ts) FROM results "
-            "WHERE estimand NOT LIKE 'fars_doublepair%' AND fars_years = :w)",
+            "WHERE estimand NOT LIKE 'fars_doublepair%' "
+            "AND estimand NOT LIKE '%_svylogit_%' AND fars_years = :w)",
             conn, params={"w": fars_years})
         return pd.concat([v0, v1], ignore_index=True)
     finally:
@@ -103,11 +109,14 @@ def load_results(db_path: str, fars_years: str) -> pd.DataFrame:
 
 
 @st.cache_data
-def load_strata(db_path: str, span: tuple[int, int]) -> dict:
+def load_split(db_path: str, span: tuple[int, int]):
+    """The seat-split counts and ratios. No bootstrap here: every interval on
+    the page comes from the results table, so one estimate cannot show up with
+    two different intervals."""
     from crashgap.analysis import decompose
     conn = sqlite3.connect(db_path)
     try:
-        return {v: decompose(conn, span, v, reps=500) for v in ("core", "wide", "headon")}
+        return decompose(conn, span, "core", reps=0)
     finally:
         conn.close()
 
@@ -183,9 +192,9 @@ def load_band_specs(db_path: str, fars_years: str, frontal: str = "core") -> pd.
     not about the data."""
     results = load_results(db_path, fars_years)
     specs = {
-        "default (pooled nuisance)": "",
-        "separate nuisance": "_separatenuisance",
-        f"vehicle age ≤ {VEHICLE_AGE_MAX}": f"_vehage{VEHICLE_AGE_MAX}",
+        "shared seat and age effect (default)": "",
+        "own seat and age effect": "_separatenuisance",
+        f"cars up to {VEHICLE_AGE_MAX} years old": f"_vehage{VEHICLE_AGE_MAX}",
     }
     out = None
     for name, suffix in specs.items():
@@ -194,7 +203,7 @@ def load_band_specs(db_path: str, fars_years: str, frontal: str = "core") -> pd.
             continue
         rows = rows[["mod_year_band", "point", "ci_lo", "ci_hi", "n_discordant_pairs"]].copy()
         rows[name] = rows.apply(
-            lambda r: f"{r.point:.3f} [{r.ci_lo:.3f}, {r.ci_hi:.3f}]"
+            lambda r: f"{r.point:.2f} [{r.ci_lo:.2f}, {r.ci_hi:.2f}]"
             if pd.notna(r.point) else "—", axis=1)
         low = rows["n_discordant_pairs"].fillna(0) < POWER_FLOOR
         rows.loc[low & rows[name].ne("—"), name] += " (low power)"
@@ -243,9 +252,9 @@ def load_samesex_interaction(db_path: str, fars_years: str,
 @st.cache_data
 def load_severity(db_path: str) -> pd.DataFrame:
     """Latest analyze_v2 run: every {ciss,nass}_svylogit_* row, with the
-    cohort_def JSON parsed into columns the section below reads. v2 rows
-    carry their own source year spans in fars_years, so they never collide
-    with the FARS window loads above."""
+    cohort_def JSON parsed into columns the section below reads. A v2 source
+    year span in fars_years can equal a FARS window, so load_results excludes
+    these rows by name."""
     if not Path(db_path).exists():
         return pd.DataFrame()
     conn = sqlite3.connect(db_path)
@@ -263,6 +272,32 @@ def load_severity(db_path: str) -> pd.DataFrame:
                 "n_obs", "share_dv_known", "ais_revision"):
         rows[key] = info.apply(lambda d, k=key: d.get(k))
     return rows
+
+
+def trend_reading(results: pd.DataFrame) -> dict | None:
+    """What the three band specifications say together. `drop`: 2000s cars sit
+    below older cars with intervals apart in every one of them. `further`: the
+    same later band sits below the 2000s that way in every one of them."""
+    old, mid, *later = [f"{lo}-{hi}" for lo, hi in MOD_YEAR_BANDS]
+    specs = [_band_rows(results, "core", suffix) for suffix in
+             ("", "_separatenuisance", f"_vehage{VEHICLE_AGE_MAX}")]
+    if any(rows.empty for rows in specs):
+        return None
+    specs = [rows.set_index("mod_year_band") for rows in specs]
+    if any(b not in rows.index or pd.isna(rows.point[b])
+           for rows in specs for b in (old, mid, *later)):
+        return None
+    seat = results.set_index("estimand")
+    prefix = SEAT.format("core") + "_band_{}_separatenuisance"
+    return {
+        "old": [r.point[old] for r in specs], "mid": [r.point[mid] for r in specs],
+        "drop": all(r.ci_lo[old] > r.ci_hi[mid] for r in specs),
+        "further": any(all(r.ci_hi[b] < r.ci_lo[mid] for r in specs) for b in later),
+        "newest_shared": specs[0].loc[later[-1]], "newest_own": specs[1].loc[later[-1]],
+        "seat_oldest": seat.loc[prefix.format(old)] if prefix.format(old) in seat.index else None,
+        "seat_newest": (seat.loc[prefix.format(later[-1])]
+                        if prefix.format(later[-1]) in seat.index else None),
+    }
 
 
 def _sev_row(sev: pd.DataFrame, estimand: str) -> pd.Series | None:
@@ -310,8 +345,20 @@ def piecewise_agreement_text(condlogit_bands: pd.DataFrame, fars_years: str) -> 
             f"conclusion as an open risk rather than settled.")
 
 
-def pct(x: float | None) -> str:
-    return f"{(x - 1) * 100:+.1f}%" if x else "n/a"
+def fmt(row: pd.Series | None) -> str:
+    if row is None or pd.isna(row.point):
+        return "—"
+    return f"{row.point:.2f} [{row.ci_lo:.2f}, {row.ci_hi:.2f}]"
+
+
+def show_table(df: pd.DataFrame, where=st, **kwargs) -> None:
+    """Plain HTML table that scrolls sideways. st.dataframe is a canvas grid
+    where the same swipe on a phone drags the columns into a new order."""
+    where.table(df, hide_index=True, **kwargs)
+
+
+def join(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 # Chart colors: one data hue plus a neutral for reference lines, benchmarks and
@@ -321,30 +368,30 @@ BLUE = "#3987e5"
 GRAY = "#898781"
 
 
-def split_chart(core) -> alt.Chart:
-    """The headline decomposition as a picture: her-vs-his death ratio in the
-    two seat configurations, with the parity line. The flip across 1.0 is the
-    seat effect."""
-    df = pd.DataFrame([
-        {"configuration": "she is the passenger", "ratio": core.rr_she_passenger,
-         "pairs": core.n_pairs_she_passenger},
-        {"configuration": "she drives", "ratio": core.rr_she_drives,
-         "pairs": core.n_pairs_she_drives},
-    ])
-    xmax = max(1.3, float(df["ratio"].max()) * 1.15)
-    bars = alt.Chart(df).mark_bar(color=BLUE, size=26, cornerRadiusEnd=4).encode(
-        x=alt.X("ratio:Q", title="her deaths : his deaths",
-                scale=alt.Scale(domain=[0, xmax])),
-        y=alt.Y("configuration:N", title=None, sort=None),
-        tooltip=[alt.Tooltip("configuration:N"),
-                 alt.Tooltip("ratio:Q", format=".3f"),
-                 alt.Tooltip("pairs:Q", format=",")])
-    labels = alt.Chart(df).mark_text(align="left", dx=6, color=GRAY).encode(
-        x="ratio:Q", y=alt.Y("configuration:N", sort=None),
-        text=alt.Text("ratio:Q", format=".2f"))
+def steps_chart(steps: list[tuple[str, pd.Series]]) -> alt.Chart:
+    """The headline as a picture: her-vs-his ratio as counted, then with the
+    seat and then age taken out. The last step is the answer, so only that one
+    carries the data color."""
+    df = pd.DataFrame([{"step": name, "point": r.point, "ci_lo": r.ci_lo, "ci_hi": r.ci_hi,
+                        "answer": i == len(steps) - 1}
+                       for i, (name, r) in enumerate(steps)])
+    y = alt.Y("step:N", title=None, sort=None, axis=alt.Axis(labelLimit=200))
+    color = alt.condition(alt.datum.answer, alt.value(BLUE), alt.value(GRAY))
+    tooltip = [alt.Tooltip("step:N", title="held equal"),
+               alt.Tooltip("point:Q", format=".2f", title="her deaths : his deaths"),
+               alt.Tooltip("ci_lo:Q", format=".2f", title="CI low"),
+               alt.Tooltip("ci_hi:Q", format=".2f", title="CI high")]
+    base = alt.Chart(df)
+    ci = base.mark_rule(strokeWidth=2).encode(
+        x=alt.X("ci_lo:Q", title="her deaths : his deaths", scale=alt.Scale(zero=False)),
+        x2="ci_hi:Q", y=y, color=color, tooltip=tooltip)
+    pts = base.mark_point(filled=True, size=90, opacity=1).encode(
+        x="point:Q", y=y, color=color, tooltip=tooltip)
+    labels = base.mark_text(dy=-12, color=GRAY).encode(
+        x="point:Q", y=y, text=alt.Text("point:Q", format=".2f"))
     rule = alt.Chart(pd.DataFrame({"x": [1.0]})).mark_rule(
         color=GRAY, strokeWidth=2, strokeDash=[4, 3]).encode(x="x:Q")
-    return (bars + labels + rule).properties(height=130)
+    return (rule + ci + pts + labels).properties(height=190)
 
 
 def trend_chart(bands: pd.DataFrame) -> alt.Chart | None:
@@ -365,10 +412,10 @@ def trend_chart(bands: pd.DataFrame) -> alt.Chart | None:
                alt.Tooltip("n_discordant_pairs:Q", format=",", title="discordant pairs"),
                alt.Tooltip("power:N")]
     x = alt.X("mod_year_band:N", title="vehicle model years", sort=None,
-              axis=alt.Axis(labelAngle=0))
+              axis=alt.Axis(labelAngle=0, labelOverlap=False))
     base = alt.Chart(df)
     ci = base.mark_rule(strokeWidth=2).encode(
-        x=x, y=alt.Y("adj_ci_lo:Q", title="age-adjusted female odds ratio",
+        x=x, y=alt.Y("adj_ci_lo:Q", title=None,
                      scale=alt.Scale(zero=False)),
         y2="adj_ci_hi:Q", color=color, tooltip=tooltip)
     pts = base.mark_point(filled=True, size=90).encode(
@@ -380,6 +427,15 @@ def trend_chart(bands: pd.DataFrame) -> alt.Chart | None:
     return (ci + pts + labels + rule).properties(height=260)
 
 
+# Published numbers, only where the data era matches.
+BENCH = {("ciss", "mais2plus"): 1.75, ("nass", "mais3plus"): 1.47}
+SEV_CELLS = {("ciss", "mais2plus"): "CISS MAIS 2+", ("ciss", "mais3plus"): "CISS MAIS 3+",
+             ("nass", "mais2plus"): "NASS MAIS 2+", ("nass", "mais3plus"): "NASS MAIS 3+"}
+
+# Stacked, because the two entries side by side are wider than a phone.
+SEV_LEGEND = alt.Legend(orient="top", columns=1, labelLimit=300)
+
+
 def severity_chart(sev: pd.DataFrame) -> alt.Chart | None:
     """The delta-V-adjusted severity ORs with CIs, against the published
     benchmarks as gray diamonds. A diamond appears only where the eras match
@@ -387,14 +443,10 @@ def severity_chart(sev: pd.DataFrame) -> alt.Chart | None:
     NASS-CDS); the other two cells have no like-for-like published number,
     per docs/v2-design.md. Below-floor cells fade and say so in the
     tooltip."""
-    cells = {("ciss", "mais2plus"): "CISS · MAIS 2+",
-             ("ciss", "mais3plus"): "CISS · MAIS 3+",
-             ("nass", "mais2plus"): "NASS · MAIS 2+",
-             ("nass", "mais3plus"): "NASS · MAIS 3+"}
-    benchmarks = {("ciss", "mais2plus"): ("Craig 2024 (CISS era)", 1.75),
-                  ("nass", "mais3plus"): ("Bose 2011 (NASS era)", 1.47)}
+    benchmarks = {("ciss", "mais2plus"): ("Craig 2024 (CISS era)", BENCH[("ciss", "mais2plus")]),
+                  ("nass", "mais3plus"): ("Bose 2011 (NASS era)", BENCH[("nass", "mais3plus")])}
     est_rows, bench_rows = [], []
-    for (source, outcome), label in cells.items():
+    for (source, outcome), label in SEV_CELLS.items():
         r = _sev_row(sev, f"{source}_svylogit_female_or_{outcome}_frontal_dv")
         if r is None or pd.isna(r.point):
             continue
@@ -406,7 +458,7 @@ def severity_chart(sev: pd.DataFrame) -> alt.Chart | None:
             bench_rows.append({"cell": label, "point": val, "benchmark": name})
     if not est_rows:
         return None
-    order = [label for label in cells.values()
+    order = [label for label in SEV_CELLS.values()
              if label in {r["cell"] for r in est_rows}]
     series = alt.Scale(domain=["this analysis (ΔV-adjusted)", "published benchmark"],
                        range=[BLUE, GRAY])
@@ -426,7 +478,7 @@ def severity_chart(sev: pd.DataFrame) -> alt.Chart | None:
     pts = alt.Chart(est).mark_point(filled=True, size=90).encode(
         x="point:Q", y=y, opacity=faded,
         color=alt.Color("series:N", title=None, scale=series,
-                        legend=alt.Legend(orient="top")),
+                        legend=SEV_LEGEND),
         shape=alt.Shape("series:N", title=None, scale=shapes),
         tooltip=[alt.Tooltip("cell:N"), alt.Tooltip("point:Q", format=".2f"),
                  alt.Tooltip("ci_lo:Q", format=".2f", title="CI low"),
@@ -435,7 +487,7 @@ def severity_chart(sev: pd.DataFrame) -> alt.Chart | None:
     marks = alt.Chart(bench).mark_point(filled=True, size=110).encode(
         x="point:Q", y=y,
         color=alt.Color("series:N", title=None, scale=series,
-                        legend=alt.Legend(orient="top")),
+                        legend=SEV_LEGEND),
         shape=alt.Shape("series:N", title=None, scale=shapes),
         tooltip=[alt.Tooltip("cell:N"), alt.Tooltip("benchmark:N"),
                  alt.Tooltip("point:Q", format=".2f")])
@@ -464,176 +516,180 @@ if results.empty:
     st.stop()
 
 modern_rows = results.set_index("estimand")
-sex = modern_rows.loc[SEX + "core"]
-seat = modern_rows.loc[SEAT + "core"]
-pooled = modern_rows.loc[POOLED + "core"]
-strata = load_strata(DB_PATH, mspan)
-core, headon = strata["core"], strata["headon"]
+
+
+def modern(name: str, cut: str = "core") -> pd.Series | None:
+    """One modern-window row, or None if it is missing or has no estimate."""
+    key = name.format(cut)
+    if key not in modern_rows.index or pd.isna(modern_rows.loc[key].point):
+        return None
+    return modern_rows.loc[key]
+
+
+female, seat = modern(FEMALE), modern(SEAT)
+no_age, raw = modern(FEMALE_NO_AGE), modern(RAW)
+if any(r is None for r in (female, seat, no_age, raw)):
+    st.warning("No results yet. Run `crashgap analyze` and `crashgap analyze-v1` first.")
+    st.stop()
+close_age = modern(FEMALE_CLOSE_AGE)
+split = load_split(DB_PATH, mspan)
 sev = load_severity(DB_PATH)
+trend_facts = trend_reading(load_results(DB_PATH, FULL))
 
-CUT_LABEL = {"core": "frontal, 11 to 1 o'clock (the headline)",
-             "wide": "frontal, 10 to 2 o'clock",
-             "headon": "head-on only"}
+CUTS = {"core": "frontal, 11 to 1 o'clock (the headline)",
+        "wide": "frontal, 10 to 2 o'clock",
+        "headon": "head-on only"}
 
 
-def clear(ci_lo: float, ci_hi: float, null: float = 1.0) -> bool:
+def clear(row: pd.Series, null: float = 1.0) -> bool:
     """Whether a 95% interval excludes its null."""
-    return ci_lo > null or ci_hi < null
+    return row.ci_lo > null or row.ci_hi < null
 
 
-# The short version: three sentences a first-time reader can stop after. The
-# female effect is a range because the frontal cuts disagree and quoting
-# either one alone is cherry-picking (see the first expander).
-_effects = [((d.sex_effect - 1) * 100, d) for d in strata.values() if d.sex_effect is not None]
-if _effects:
-    (lo, _lo_cut), (hi, _) = min(_effects, key=lambda e: e[0]), max(_effects, key=lambda e: e[0])
-    # one phrase for the range, reused below; a low end at or below zero is said as such
-    range_phrase = (f"between about zero and {hi:.0f}%" if lo <= 0
-                    else f"between roughly {lo:.0f}% and {hi:.0f}%")
-    low_end_zero = lo > 0 and not _lo_cut.sex_is_significant
+# The short version, a few sentences a first-time reader can stop after.
+_zero = "" if clear(female) else " The difference could still be zero."
+_close = (f" Counting only pairs within {AGE_COMPARABLE_GAP} years of age it is "
+          f"{close_age.point:.2f}." if close_age is not None else "")
+if trend_facts and trend_facts["drop"]:
+    _trend = ("Cars built before 2000 were clearly worse for women than 2000s cars"
+              + (", and it got better again after that. " if trend_facts["further"]
+                 else ", and newer cars show no further improvement. "))
 else:
-    lo = hi = range_phrase = None
-    low_end_zero = False
-share = 100 * core.n_pairs_she_passenger / core.n_pairs
-headon_flip = headon.seat_effect is not None and headon.seat_effect < 1 \
-    and headon.seat_is_significant
-if range_phrase is None:
-    female_range = "being a woman adds an amount this run could not estimate"
-else:
-    female_range = (f"being a woman adds {range_phrase} to the risk of being the one who died, "
-                    f"depending on the type of frontal crash"
-                    + (", and the low end could be zero" if low_end_zero else ""))
-st.markdown(f"Averaged over fatal frontal crashes, the passenger seat is the more dangerous seat"
-            f"{' (head-on collisions are the exception)' if headon_flip else ''}. Women sit "
-            f"there more often, and that explains most of the raw gap. Once the seat is "
-            f"accounted for, {female_range}. Cars built before 2000 were clearly worse for "
-            f"women than 2000s cars, and newer cars show no further improvement. Injury data, "
-            f"which measures something different, shows a bigger gap.")
+    _trend = ""
+st.markdown(f"Take fatal frontal crashes where a man and a woman sat belted in the front of the "
+            f"same car and only one of them died. At the same age and in the same seat, it was "
+            f"the woman **{female.point:.2f} times** as often as the man.{_zero}{_close} "
+            f"{_trend}Injury data, which measures something different, shows a bigger gap.")
 
 st.subheader("Who died, her or him?")
 left, right = st.columns(2)
-left.metric("Being the woman, same seat", pct(sex.point),
-            delta=f"95% CI {pct(sex.ci_lo)} to {pct(sex.ci_hi)}", delta_color="off")
-right.metric("Sitting in the passenger seat", pct(seat.point),
-             delta=f"95% CI {pct(seat.ci_lo)} to {pct(seat.ci_hi)}", delta_color="off")
-st.markdown(f"{int(sex.n_pairs):,} pairs, a man and a woman belted in the front seats of the "
-            f"same car, in {int(sex.n_crashes):,} fatal frontal crashes (FARS {sex.fars_years}). "
-            f"The seat effect {'is clear' if clear(seat.ci_lo, seat.ci_hi) else 'could be zero'}. "
-            f"The female effect {'is clear' if clear(sex.ci_lo, sex.ci_hi) else 'could be zero'}.")
-st.warning(f"Without the seat split, women come out **{pooled.point:.2f}×** as likely to be the "
-           f"one who died. Most of that is the seat: women were the passenger in "
-           f"{share:.0f}% of these pairs.")
+left.metric("Woman vs man, same seat and age", f"{female.point:.2f}×",
+            delta=f"95% CI {female.ci_lo:.2f} to {female.ci_hi:.2f}",
+            delta_color="off", delta_arrow="off")
+right.metric("Passenger seat vs driver's seat, same age", f"{seat.point:.2f}×",
+             delta=f"95% CI {seat.ci_lo:.2f} to {seat.ci_hi:.2f}",
+             delta_color="off", delta_arrow="off")
+st.markdown(f"{int(female.n_pairs):,} pairs in {int(female.n_crashes):,} fatal frontal crashes "
+            f"(FARS {MODERN}). The numbers come from the "
+            f"{_discordant_count(female.cohort_def):,} pairs where exactly one of the two died. "
+            f"The female effect {'is clear' if clear(female) else 'could be zero'}. "
+            f"The seat effect {'is clear' if clear(seat) else 'could be zero'}.")
 
-st.markdown(f"**She died vs he died, by who drove (FARS {MODERN})**")
-st.altair_chart(split_chart(core), width="stretch")
-st.caption("Above 1.0 she died more often. The drop below 1.0 when she drives is the seat "
-           "effect.")
+st.markdown(f"**What changes when seat and age are held equal (FARS {MODERN})**")
+st.altair_chart(steps_chart([("nothing", raw), ("seat", no_age), ("seat and age", female)]),
+                width="stretch")
+_passenger = 100 * split.n_pairs_she_passenger / split.n_pairs
+_younger = 100 * split.n_pairs_she_younger / split.n_pairs
+st.caption(f"Above 1.0 she died more often. She was the passenger in {_passenger:.0f}% of these "
+           f"pairs and the younger one in {_younger:.0f}%. The older of the two dies "
+           f"more often, so a count that ignores age hides part of the difference.")
 
 with st.expander("The counts, and what changes with the crash type"):
-    st.dataframe(pd.DataFrame([
-        {"who sat where": "she is the passenger, he drives",
-         "pairs": core.n_pairs_she_passenger,
-         "she died : he died": core.rr_she_passenger},
-        {"who sat where": "she drives, he is the passenger",
-         "pairs": core.n_pairs_she_drives,
-         "she died : he died": core.rr_she_drives},
-    ]), hide_index=True)
-    st.caption("If only sex mattered, the two ratios would agree. The square root of their "
-               "product is the sex effect and the square root of their quotient is the seat "
-               "effect (Evans' double-pair method).")
-    st.dataframe(pd.DataFrame([
-        {"crash type": CUT_LABEL[v],
-         "sex effect": pct(d.sex_effect),
-         "sex 95% CI": f"{pct(d.sex_ci[0])} to {pct(d.sex_ci[1])}",
-         "sex clear": "yes" if d.sex_is_significant else "no",
-         "seat effect": pct(d.seat_effect),
-         "seat clear": "yes" if d.seat_is_significant else "no",
-         "pairs": d.n_pairs}
-        for v, d in strata.items()
-    ]), hide_index=True)
-    _flip = (" and the driver's seat is the worse one, plausibly because head-on collisions "
-             "mostly hit the driver's side (the driver-side small-overlap crash test existed "
-             "six years before a passenger-side one)") if headon_flip else ""
-    _range = (f" So the female effect sits {range_phrase} depending on crash geometry, and this "
-              f"data cannot pin it down further.") if range_phrase is not None else ""
-    st.warning(f"Head-on crashes differ. There the female effect is **{pct(headon.sex_effect)}** "
-               f"({'clear' if headon.sex_is_significant else 'not clear'}){_flip}.{_range} "
-               f"Quoting only one row would be misleading.")
+    show_table(pd.DataFrame([
+        {"who sat where": "she is the passenger",
+         "pairs": f"{split.n_pairs_she_passenger:,}",
+         "she died : he died": f"{split.rr_she_passenger:.2f}"},
+        {"who sat where": "she drives",
+         "pairs": f"{split.n_pairs_she_drives:,}",
+         "she died : he died": f"{split.rr_she_drives:.2f}"},
+    ]))
+    st.caption("Raw counts by who drove. If only sex mattered, the two ratios would agree. The "
+               "square root of their product is the female effect with the seat taken out (the "
+               "second row of the chart). Age is still in there.")
+    show_table(pd.DataFrame([
+        {"crash type": label,
+         "woman vs man": fmt(modern(FEMALE, cut)),
+         "passenger vs driver": fmt(modern(SEAT, cut)),
+         "woman vs man, age ignored": fmt(modern(FEMALE_NO_AGE, cut))}
+        for cut, label in CUTS.items()
+    ]))
+    st.caption("With 95% intervals. The first number column holds seat and age equal, the "
+               "second sex and age.")
+    _headon = modern(SEAT, "headon")
+    if _headon is not None and _headon.ci_hi < 1:
+        st.markdown(f"In head-on crashes the driver's seat is the worse one, plausibly because "
+                    f"head-on collisions mostly hit the driver's side. The passenger dies "
+                    f"{_headon.point:.2f} times as often as the driver there.")
+    if close_age is not None:
+        st.markdown(f"Age moves the number a lot, so it matters how it is "
+                    f"modelled. Counting only pairs within {AGE_COMPARABLE_GAP} years of age, and "
+                    f"still adjusting for age, the headline number is {fmt(close_age)}.")
 
 st.subheader("Does the gap shrink as cars get newer?")
 condlogit_bands = load_condlogit_bands(DB_PATH, FULL, span)
-st.markdown(f"Partly. Cars built before 2000 were clearly worse for women than 2000s cars. After "
-            f"that, nothing improves further in this data (FARS {FULL}, adjusted for age).")
+if trend_facts and trend_facts["drop"]:
+    st.markdown("Partly. Cars built before 2000 were clearly worse for women than 2000s cars. "
+                + ("Some newer cars are better still." if trend_facts["further"]
+                   else "After that, nothing improves further in this data."))
+else:
+    st.markdown("This run finds no clear drop between model years.")
+st.markdown(f"**Woman vs man by the car's model year, same seat and age (FARS {FULL})**")
 _tchart = trend_chart(condlogit_bands)
 if _tchart is not None:
     st.altair_chart(_tchart, width="stretch")
-    st.caption(f"How much more often the woman died, by the car's model year, after accounting "
-               f"for age, with a 95% range. Above 1.0 the woman died more often. Grey marks "
-               f"rest on fewer than {POWER_FLOOR} informative pairs and are directional only.")
+    st.caption(f"With a 95% range. Above 1.0 the woman died more often. Grey marks rest on fewer "
+               f"than {POWER_FLOOR} informative pairs and are directional only.")
 
 with st.expander("The trend in detail"):
-    st.markdown(f"""
-The published finding (Atwood, Noh & Craig 2023) is that the female penalty fell from 19.9% in the
-oldest cars to 5.8% in the newest. The test here is a within-car conditional logit over FARS
-{FULL} with seat and age held constant and one female coefficient per model-year band, plus two
-refits: seat and age fitted separately inside each band, and only cars at most {VEHICLE_AGE_MAX}
-years old at the crash.
-
-Before 2000 the penalty is about +23% to +28%, in the 2000s about +5% to +11%, with
-non-overlapping intervals under all three specifications. That reproduces the direction of the
-published decline. After the 2000s nothing declines further. The 2010–2016 band sits above the
-2000s level in all three specifications, and the newest band does too except under the per-band
-refit, where the two are indistinguishable (1.10 vs 1.11). The default fit even puts the newest
-band significantly above the 2000s (Wald contrast, p ≈ 0.03), but that does not survive the
-per-band refit, and no post-2000 contrast has non-overlapping intervals under any specification.
-It is a model-dependent hint and is not counted as a finding.
-
-The newest band moves with that choice (1.26 pooled vs 1.10 per band) because the seat effect
-differs by band, about 1.0 in older cars and 1.34 [1.17–1.53] in 2017+, so the data reject
-pooling exactly where it matters. The continuous slope is −0.025 log-odds per decade (95% CI
-−0.062 to +0.013), consistent with a slow decline and with zero. The published decline into the
-newest cars may be hidden by the 2020–2024 years this window adds beyond that study's 2019
-endpoint, or it may be a real plateau. This design cannot tell.
-""")
+    st.markdown(f"The test is a within-car conditional logit over FARS {FULL} with seat and age "
+                f"held constant and one female coefficient per model-year band, plus two refits: "
+                f"seat and age fitted separately inside each band, and only cars at most "
+                f"{VEHICLE_AGE_MAX} years old at the crash.")
+    if trend_facts:
+        _old, _mid = trend_facts["old"], trend_facts["mid"]
+        st.markdown(
+            f"Cars built before 2000 come out at {min(_old):.2f} to {max(_old):.2f} across the "
+            f"three fits and 2000s cars at {min(_mid):.2f} to {max(_mid):.2f}. "
+            + ("The intervals do not overlap in any of the three. " if trend_facts["drop"]
+               else "The intervals overlap in at least one of them. ")
+            + ("At least one later band sits clearly below the 2000s in all three."
+               if trend_facts["further"]
+               else "No later band sits clearly below the 2000s in all three."))
+    st.markdown("NHTSA's own study of frontal crashes "
+                "([Noh et al. 2022](https://crashstats.nhtsa.dot.gov/Api/Public/ViewPublication/813358.pdf), "
+                "Table C) puts women's extra fatality risk at 16.2% in 1960–1999 cars, 8.3% in "
+                "2000–2009 cars and 7.4% (± 8.2) in 2010–2020 cars. That is also a drop into the "
+                "2000s with no clear change after it. Only the shape is comparable, because their "
+                "percentages count pairs where both died and include people without a belt.")
+    if trend_facts and trend_facts["seat_newest"] is not None \
+            and trend_facts["seat_oldest"] is not None:
+        st.markdown(
+            f"The newest band is the least certain. It reads "
+            f"{trend_facts['newest_shared'].point:.2f} when all bands share one seat effect and "
+            f"{trend_facts['newest_own'].point:.2f} when each band gets its own, because the "
+            f"passenger-seat effect is {fmt(trend_facts['seat_newest'])} in those cars and "
+            f"{fmt(trend_facts['seat_oldest'])} in the oldest ones. A band number that moves "
+            f"like that between fits is not counted as a finding.")
 
     def _grey_low_power(r: pd.Series) -> list[str]:
         if r["headline safe"] == "low power":
             return ["color: #888888; background-color: rgba(128,128,128,0.12)"] * len(r)
         return [""] * len(r)
 
-    band_display = condlogit_bands.rename(columns={
-        "mod_year_band": "vehicle model years", "n_pairs": "pairs",
-        "f_only": "she died, he didn't", "m_only": "he died, she didn't",
-        "rr": "naive RR (unadjusted, pooled)",
-        "ci_lo": "naive CI low", "ci_hi": "naive CI high",
-        "adj_point": "age-adjusted female OR", "adj_ci_lo": "adjusted CI low",
-        "adj_ci_hi": "adjusted CI high", "n_discordant_pairs": "discordant pairs",
-    })
+    # The headline_safe column load_condlogit_bands computed from POWER_FLOOR is
+    # reused here, so the rule lives in one place.
+    def _cell(point: float, lo: float, hi: float) -> str:
+        return f"{point:.2f} [{lo:.2f}, {hi:.2f}]" if pd.notna(point) else "—"
 
-    # Reuse the headline_safe column load_condlogit_bands already computed from
-    # POWER_FLOOR, rather than re-deriving the same rule here with a second
-    # literal threshold that could drift out of sync with it.
-    band_display["headline safe"] = band_display["headline_safe"].map(
-        lambda ok: "ok" if ok else "low power")
-    cols = ["vehicle model years", "pairs", "she died, he didn't", "he died, she didn't",
-            "naive RR (unadjusted, pooled)", "naive CI low", "naive CI high",
-            "age-adjusted female OR", "adjusted CI low", "adjusted CI high",
-            "discordant pairs", "headline safe"]
-    st.dataframe(band_display[cols].style.apply(_grey_low_power, axis=1), hide_index=True)
-    st.caption(f"Grey rows have fewer than {POWER_FLOOR} discordant pairs and are directional "
-               "only. The naive columns use the pooled, seat-confounded ratio without age "
-               "adjustment; women in these pairs average 1.4 years younger, so those columns "
-               "understate the female OR.")
+    band_display = pd.DataFrame([{
+        "model years": r["mod_year_band"],
+        "same seat and age": _cell(r["adj_point"], r["adj_ci_lo"], r["adj_ci_hi"]),
+        "raw count": _cell(r["rr"], r["ci_lo"], r["ci_hi"]),
+        "she died, he didn't": f"{r['f_only']:,}", "he died, she didn't": f"{r['m_only']:,}",
+        "pairs": f"{r['n_pairs']:,}",
+        "headline safe": "ok" if r["headline_safe"] else "low power",
+    } for _, r in condlogit_bands.iterrows()])
+    show_table(band_display.style.apply(_grey_low_power, axis=1))
+    st.caption(f"Grey rows have fewer than {POWER_FLOOR} informative pairs and are directional "
+               "only. The raw count ignores seat and age.")
 
     specs = load_band_specs(DB_PATH, FULL)
     if not specs.empty:
-        st.markdown("The same per-band female OR under three specifications. A band claim that "
-                    "does not hold in all three columns depends on a modelling choice.")
-        st.dataframe(specs.rename(columns={"mod_year_band": "vehicle model years"}),
-                     hide_index=True)
-        st.caption(f"*Separate nuisance* fits seat and age inside each band instead of pooling "
-                   f"them; the data reject pooling, since the per-band seat effect has "
-                   f"non-overlapping intervals. *Vehicle age ≤ {VEHICLE_AGE_MAX}* keeps only "
+        st.markdown("The same per-band number under the three fits. A band claim that does not "
+                    "hold in all three columns depends on a modelling choice.")
+        show_table(specs.rename(columns={"mod_year_band": "model years"}))
+        st.caption(f"*Own seat and age effect* fits both inside each band instead of sharing "
+                   f"them. *Cars up to {VEHICLE_AGE_MAX} years old* keeps only "
                    f"the first {VEHICLE_AGE_MAX} years of each car's life, which makes band and "
                    f"calendar period nearly the same thing, as the published FARS trend "
                    f"estimates do.")
@@ -700,14 +756,14 @@ if male_ok:
     sx_left.metric("Two men: passenger vs driver, age-adjusted",
                    f"{male_adj.point:.3f}×",
                    delta=f"95% CI {male_adj.ci_lo:.3f} to {male_adj.ci_hi:.3f}",
-                   delta_color="off")
+                   delta_color="off", delta_arrow="off")
 else:
     sx_left.info("Two-men seat baseline not available or below the power floor in this run.")
 if female_ok:
     sx_right.metric("Two women: passenger vs driver, age-adjusted",
                     f"{female_adj.point:.3f}×",
                     delta=f"95% CI {female_adj.ci_lo:.3f} to {female_adj.ci_hi:.3f}",
-                    delta_color="off")
+                    delta_color="off", delta_arrow="off")
 else:
     sx_right.info("Two-women seat baseline not available or below the power floor in this run.")
 
@@ -716,13 +772,13 @@ if male_ok and female_ok and interaction_ok:
     ix_left.metric("Difference between the two (log-ratio)",
                    f"{interaction_adj.point:+.3f}",
                    delta=f"95% CI {interaction_adj.ci_lo:+.3f} to {interaction_adj.ci_hi:+.3f}",
-                   delta_color="off")
+                   delta_color="off", delta_arrow="off")
     if _row_headline_safe(interaction_cmp):
         ix_right.metric("Same difference, pairs within 10 years of age",
                         f"{interaction_cmp.point:+.3f}",
                         delta=f"95% CI {interaction_cmp.ci_lo:+.3f} to "
                               f"{interaction_cmp.ci_hi:+.3f}",
-                        delta_color="off")
+                        delta_color="off", delta_arrow="off")
         st.caption(f"Above 1.0× the passenger dies more often. In percentages, the passenger-seat "
                    f"penalty is about {(math.exp(interaction_adj.point) - 1) * 100:+.0f}% "
                    f"for two women compared with two men, and about "
@@ -749,11 +805,14 @@ machinery as the mixed-sex model).
                        f"[{interaction.ci_lo:+.3f}, {interaction.ci_hi:+.3f}]. The gap to the "
                        f"age-adjusted numbers is the age confound. Do not quote the raw "
                        f"asymmetry as a seat or sex effect.")
-        st.caption("The age-adjusted difference is positive and significant, and its direction "
-                   "holds across calendar eras. Its size depends on the age model: within pairs of "
-                   "similar age it roughly halves and its interval touches zero. Together the "
-                   "two numbers support a female-specific passenger penalty of roughly +10% to "
-                   "+23%, carried mostly by pairs with a large age gap.")
+        if _row_headline_safe(interaction_cmp):
+            _ends = sorted((math.exp(r.point) - 1) * 100
+                           for r in (interaction_adj, interaction_cmp))
+            st.caption(f"Together the two differences put the passenger-seat penalty for women, "
+                       f"compared with men, at roughly {_ends[0]:+.0f}% to {_ends[1]:+.0f}%."
+                       + ("" if clear(interaction_cmp, 0) else
+                          " The close-age one could be zero, so most of the evidence comes from "
+                          "pairs with a large age gap."))
         st.caption("The weaker assumption: two men or two women are not paired with the other "
                    "sex in the same crash, so who rides with whom could correlate with crash "
                    "severity or vehicle type. This is also the section with the least data, "
@@ -767,11 +826,16 @@ if not sev.empty:
         if (sev.estimand.str.startswith("ciss_")).any() else None
     nass_years = sev[sev.estimand.str.startswith("nass_")]["fars_years"].iloc[0] \
         if (sev.estimand.str.startswith("nass_")).any() else None
+    _dv = {cell: _sev_row(sev, "{}_svylogit_female_or_{}_frontal_dv".format(*cell))
+           for cell in SEV_CELLS}
+    _dv = {cell: r for cell, r in _dv.items() if r is not None and pd.notna(r.point)}
+    _bench_note = (" Where a published number from the same era exists, it lies inside the range "
+                   "found here." if all(c in _dv and _dv[c].ci_lo <= v <= _dv[c].ci_hi
+                                        for c, v in BENCH.items()) else "")
     st.subheader("The injury gap")
     st.markdown(f"FARS only knows who died. CISS ({ciss_years or '—'}) and NASS-CDS "
                 f"({nass_years or '—'}) grade injuries and reconstruct crash forces, which is "
-                f"where the published numbers come from. Where a same-era published number "
-                f"exists, the delta-V-adjusted estimate here lands close to it without tuning.")
+                f"where the published numbers come from." + _bench_note)
     _schart = severity_chart(sev)
     if _schart is not None:
         st.altair_chart(_schart, width="stretch")
@@ -781,23 +845,24 @@ if not sev.empty:
                    "get hurt more. Faded marks rest on too few cases. Diamonds are the "
                    "published numbers, each in its own era's data.")
     sev_expander = st.expander("The benchmark table, the weights and the injury coding")
-    sev_expander.markdown("""
+    _dfs = [int(d) for d in sev["df"].dropna()]
+    sev_expander.markdown(f"""
 CISS and its predecessor NASS-CDS are weighted national samples of tow-away crashes with
 hospital-grade injury coding (AIS) and reconstructed delta-V. The estimate is the female odds
-ratio for **MAIS 2+** (Craig 2024's quantity, published ~1.75) and **MAIS 3+** (Bose 2011's,
-published ~1.47), from a design-weighted logistic regression with survey-style standard errors
-and t-based intervals on the design's own degrees of freedom (15 to 28 here, so the intervals
-are wide). Three covariate tiers: **base** (age, seat, model-year band), **+ΔV** (adds delta-V
+ratio for **MAIS 2+** (Craig 2024's quantity, published about 1.75) and **MAIS 3+** (Bose 2011's,
+published 1.47), from a design-weighted logistic regression with survey-style standard errors
+and t-based intervals on the design's own degrees of freedom ({min(_dfs)} to {max(_dfs)} here, so the
+intervals are wide). Three covariate tiers: **base** (age, seat, model-year band), **+ΔV** (adds delta-V
 and its square, where reconstruction succeeded) and **+ΔV+anthro** (adds height and BMI, which
 partly carry the sex effect, so that tier says what remains net of body size rather than whether
 the gap is real).
 """)
     bench = []
     for source, outcome, published in (
-            ("ciss", "mais2plus", "Craig 2024: ~1.75 (MAIS 2+, CISS era)"),
-            ("ciss", "mais3plus", "Bose 2011: 1.47 (MAIS 3+, NASS era)"),
-            ("nass", "mais2plus", "Craig 2024: ~1.75 (MAIS 2+, CISS era)"),
-            ("nass", "mais3plus", "Bose 2011: 1.47 (MAIS 3+, NASS era)")):
+            ("ciss", "mais2plus", "Craig 2024: about 1.75 (CISS era)"),
+            ("ciss", "mais3plus", "Bose 2011: 1.47 (NASS era)"),
+            ("nass", "mais2plus", "Craig 2024: about 1.75 (CISS era)"),
+            ("nass", "mais3plus", "Bose 2011: 1.47 (NASS era)")):
         prefix = f"{source}_svylogit_female_or_{outcome}_frontal_"
         base = _sev_row(sev, prefix + "base")
         bench.append({
@@ -809,7 +874,7 @@ the gap is real).
             "weights trimmed (p95)": _sev_fmt(_sev_row(sev, prefix + "base_wtrim95")),
             "published benchmark": published,
         })
-    sev_expander.dataframe(pd.DataFrame(bench), hide_index=True)
+    show_table(pd.DataFrame(bench), sev_expander)
     sev_expander.caption("The benchmark column repeats each published number in both data sets. "
                          "Only the era-matched cells are like for like: CISS MAIS 2+ against "
                          "Craig 2024 and NASS MAIS 3+ against Bose 2011. The other two cells "
@@ -839,27 +904,52 @@ the gap is real).
         sev_expander.caption(f"Injury coding: {pair}. Same cohort, so that difference is the "
                              f"coding itself, and part of any Bose-vs-Craig gap is coding rather "
                              f"than crash physics.")
-    sev_expander.markdown("""
-Delta-V adjustment raises every estimate, because women's frontal crashes carry lower delta-V on
-average, the direction every published severity analysis reports. Height and BMI do not absorb
-the gap: they leave NASS MAIS 3+ unchanged, raise both MAIS 2+ cells and lower only the CISS
-MAIS 3+ cell, which is not significant in either tier. Trimming the weights shifts the point estimates
-visibly and leaves every direction unchanged. The table supports a female odds ratio in frontal crashes roughly in the 1.4 to
-2.0 band the literature reports, with the delta-V-adjusted estimates in its upper half.
 
+    def _tier(tier: str) -> dict[str, pd.Series]:
+        rows = {label: _sev_row(sev, f"{src}_svylogit_female_or_{out}_frontal_{tier}")
+                for (src, out), label in SEV_CELLS.items()}
+        return {label: r for label, r in rows.items() if r is not None and pd.notna(r.point)}
+
+    _base, _force, _body, _trim = (_tier(t) for t in ("base", "dv", "dvanthro", "base_wtrim95"))
+    _text = []
+    _pairs = [(label, r) for label, r in _force.items() if label in _base]
+    if _pairs:
+        _up = [label for label, r in _pairs if r.point > _base[label].point]
+        _text.append(f"With delta-V in the model the estimates run from "
+                     f"{min(r.point for _, r in _pairs):.2f} to "
+                     f"{max(r.point for _, r in _pairs):.2f}. "
+                     + ("All of them are higher than without it."
+                        if len(_up) == len(_pairs)
+                        else f"{len(_up)} of {len(_pairs)} are higher than without it."))
+    if _body:
+        _above = [label for label, r in _body.items() if r.ci_lo > 1]
+        _not = [label for label in _body if label not in _above]
+        _text.append("With height and BMI added as well, "
+                     + (f"the interval still lies above 1 for {join(_above)}." if _above
+                        else "no interval lies above 1 any more.")
+                     + (f" For {join(_not)} it includes 1." if _above and _not else ""))
+    if _trim:
+        _text.append("Trimming the largest weights moves the estimates"
+                     + (", but all of them stay above 1." if all(r.point > 1 for r in _trim.values())
+                        else ", and not all of them stay above 1."))
+    sev_expander.markdown(" ".join(_text))
+    sev_expander.markdown("""
 Only occupants with a completed injury workup enter, as in every published analysis of these
-files. Delta-V is missing more often in the worst crashes, so base vs +ΔV is partly a change of
-cohort. This is not a reproduction of Bose or Craig: frontal definitions, cohorts, AIS revisions
+files. Women's frontal crashes carry a slightly lower delta-V on average, which the base column
+ignores. Delta-V is also missing more often in the worst crashes, so base vs +ΔV is partly a
+change of cohort. This is not a reproduction of Bose or Craig: frontal definitions, cohorts, AIS revisions
 and covariates differ (docs/v2-design.md). Nothing here is pooled with FARS.
 """)
 
 caveats = st.expander("Before you quote anything from this page")
 caveats.markdown("""
-- Every FARS number here is a relative risk within a fatal frontal crash. None of it is a
-  population rate.
-- The shared car controls the crash but not age. Women in these pairs average 1.3 to 1.4 years
-  younger. The `fars_doublepair_*` rows do not adjust for that; the `fars_condlogit_*` and
-  `_ageadj` rows do.
+- Every FARS number here is an odds ratio from pairs where exactly one of the two died in a
+  fatal frontal crash. None of it is a population rate or anyone's risk of dying.
+- Pairs where both died are left out. Evans' original double-pair method and NHTSA's published
+  percentages count them, which pulls a ratio towards 1{alldeaths}. So these numbers come out
+  further from 1 than published percentages, and the two cannot be compared one to one.
+- The shared car controls the crash but not age. The `fars_doublepair_*` rows ignore age; the
+  `fars_condlogit_*` and `_ageadj` rows hold it constant. Quote the age-adjusted ones.
 - The published severity-adjusted gap (Bose 2011, MAIS 3+ odds ~1.47) is a different, larger
   quantity, measured in the injury section. The FARS tiles do not refute it.
 - Belt use and injury severity in FARS are police codes, nobody measured them.
@@ -884,45 +974,31 @@ caveats.markdown("""
   across model-year bands would survive the age adjustment.
 - A number backed by fewer than {floor} discordant pairs is written to the results table and
   never headlined; read it as directional only.
-""".format(piecewise_agreement=piecewise_agreement_text(condlogit_bands, FULL),
+""".format(alldeaths=(f" (with age ignored, {no_age.point:.2f} becomes "
+                      f"{split.sex_effect_alldeaths:.2f})" if split.sex_effect_alldeaths else ""),
+           piecewise_agreement=piecewise_agreement_text(condlogit_bands, FULL),
            floor=POWER_FLOOR))
 
 method = st.expander("How the numbers are computed")
-_adj_note = ""
-_name = CONDLOGIT_SEX_BAND + "core_pooled"
-if _name in modern_rows.index and pd.notna(modern_rows.loc[_name].point):
-    _p = modern_rows.loc[_name]
-    _adj_note += (f" Its pooled female effect ({_p.point:.2f}× on FARS {MODERN}) is not a "
-                  f"replacement for the seat-balanced tile above: one nets out the seat by "
-                  f"geometric means without age, the other pools an age-adjusted band model "
-                  f"with one shared seat term.")
-_name = "fars_condlogit_seat_effect_rightfront_frontal_core"
-if _name in modern_rows.index and pd.notna(modern_rows.loc[_name].point):
-    _s = modern_rows.loc[_name]
-    _adj_note += (f" Its seat effect ({_s.point:.2f}×, "
-                  f"{'clear' if clear(_s.ci_lo, _s.ci_hi) else 'could be zero'}) is "
-                  + ("smaller than the seat tile, because age adjustment and the band-varying "
-                     "seat effect absorb part of it." if _s.point < seat.point
-                     else "close to the seat tile."))
 method.markdown(f"""
-Evans' double-pair design. Only cars carrying exactly one eligible man and one eligible woman
-enter (both belted, front outboard, age 16 to 96, light vehicle), so the crash, the car and the
-impact are the same for both. The estimate is the ratio of pairs where she died and he did not
-to pairs where he died and she did not. Run separately by seat configuration, the two ratios
-measure *f·s* and *f/s* (*f* the female multiplier, *s* the passenger-seat multiplier), so the
-square root of their product is *f* and the square root of their quotient is *s*.
+Only cars carrying exactly one eligible man and one eligible woman enter (both belted, front
+outboard, age 16 to 96, light vehicle), so the crash, the car and the impact are the same for
+both. This is the pairing idea of Evans' double-pair method. The raw ratio is the number of pairs
+where she died and he did not, divided by the number where he died and she did not.
+
+The headline comes from a within-car conditional logit: a logistic regression of "the woman died"
+on her covariates minus his (seat, and age as a quadratic) over the pairs where exactly one died,
+with standard errors clustered on the crash. With age left out it gives almost exactly Evans'
+seat split, the square root of the product of the two ratios in the first expander. The seat
+number comes from the same kind of model with one female effect per model-year band.
 
 Frontal means IMPACT1 in {{11, 12, 1}} (Forman 2019); the wider fan and the head-on cut are in
-the first expander. Intervals are percentile bootstraps over whole crashes, both seat strata
-resampled inside one replicate.
+the first expander. Intervals for the rows without age are percentile bootstraps over whole
+crashes.
 
 The headline uses FARS {MODERN}, the most recent decade. The trend and same-sex sections use
 the full span, FARS {FULL}, where the older model-year bands have enough pairs. Every FARS code the cohort depends
 on was re-checked across the 2000-vintage files (`codebook.py`).
-
-The age-adjusted numbers come from a within-car conditional logit: a logistic regression of
-"the woman died" on her covariates minus his (seat, quadratic age difference) over discordant
-pairs, with standard errors clustered on the crash.{_adj_note}
 
 The finding itself is settled science (Evans 1988; Bose 2011; Forman 2019; Atwood, Noh & Craig
 2023). This site adds the live, versioned form.
@@ -933,20 +1009,21 @@ st.markdown("I do use AI to help me with coding and drafting texts. Everything g
             "my human eyes though.")
 
 with st.expander("Cohort definition (serialized, as stored with the result)"):
-    st.json(json.loads(sex.cohort_def))
+    st.json(json.loads(female.cohort_def))
 
 with st.expander("All estimands from the latest runs (both windows)"):
     table = pd.concat([load_results(DB_PATH, MODERN), load_results(DB_PATH, FULL)],
                       ignore_index=True).drop_duplicates(subset=["estimand", "fars_years"])
-    table["n_discordant_pairs"] = table.cohort_def.apply(_discordant_count)
-    st.dataframe(
-        table[["estimand", "fars_years", "point", "ci_lo", "ci_hi", "n_pairs",
-               "n_discordant_pairs", "n_crashes"]],
-        hide_index=True)
+    table["n_discordant_pairs"] = table.cohort_def.apply(_discordant_count).astype("Int64")
+    table = table[["estimand", "fars_years", "point", "ci_lo", "ci_hi", "n_pairs",
+                   "n_discordant_pairs", "n_crashes"]]
+    st.download_button("Download as CSV", table.to_csv(index=False), "crashgap-estimands.csv",
+                       "text/csv")
+    show_table(table.astype(object).where(table.notna(), "").astype(str), height=400)
     st.caption("`n_pairs` is the eligible cohort including concordant pairs. "
                "`n_discordant_pairs` is what the fit used (blank for the double-pair rows) and "
                "is the one that says how much power a row has.")
 
-st.caption(f"Headline: FARS {MODERN} · trend/same-sex: FARS {FULL} · run {sex.run_ts} · "
-           f"commit {sex.git_commit} · Data: NHTSA FARS (US public domain).")
+st.caption(f"Headline: FARS {MODERN} · trend/same-sex: FARS {FULL} · run {female.run_ts} · "
+           f"commit {female.git_commit} · Data: NHTSA FARS (US public domain).")
 st.caption("[Impressum](/Impressum) · [Datenschutz](/Datenschutz)")

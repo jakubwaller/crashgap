@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from .db import insert_frame
+from .db import replace_year
 
 URL_TEMPLATE = "https://static.nhtsa.gov/nhtsa/downloads/FARS/{year}/National/FARS{year}NationalCSV.zip"
 
@@ -37,21 +37,23 @@ def zip_path(data_dir: Path, year: int) -> Path:
     return Path(data_dir) / f"FARS{year}NationalCSV.zip"
 
 
-def download(year: int, data_dir: Path | str, force: bool = False) -> Path:
-    """Fetch one year's zip unless it is already on disk."""
-    dest = zip_path(Path(data_dir), year)
+def fetch(url: str, dest: Path, force: bool = False) -> bool:
+    """Download url to dest unless it is already there. False on 404 (not
+    published, or a layout that year does not use), raises on anything else.
+    With force the old file stays until the new one has fully arrived."""
     if dest.exists() and not force:
-        return dest
+        return True
     dest.parent.mkdir(parents=True, exist_ok=True)
-    url = URL_TEMPLATE.format(year=year)
-    with requests.get(url, stream=True, timeout=120) as resp:
+    with requests.get(url, stream=True, timeout=300) as resp:
+        if resp.status_code == 404:
+            return False
         resp.raise_for_status()
-        tmp = dest.with_suffix(".part")
+        tmp = dest.with_suffix(dest.suffix + ".part")
         with open(tmp, "wb") as fh:
             for chunk in resp.iter_content(chunk_size=1 << 20):
                 fh.write(chunk)
-        tmp.rename(dest)
-    return dest
+        tmp.replace(dest)
+    return True
 
 
 def find_member(zf: zipfile.ZipFile, base: str) -> str:
@@ -77,8 +79,8 @@ def read_table(zf: zipfile.ZipFile, base: str) -> pd.DataFrame:
 
 def load_year(conn: sqlite3.Connection, year: int, zip_file: Path | str,
               source: str = "fars") -> dict[str, int]:
-    """Load accident/vehicle/person for one year. Idempotent per (source, year)."""
-    counts = {}
+    """Load accident/vehicle/person for one year, replacing what was there."""
+    tables = {}
     with zipfile.ZipFile(zip_file) as zf:
         for base, cols in COLUMNS.items():
             df = read_table(zf, base)
@@ -86,14 +88,16 @@ def load_year(conn: sqlite3.Connection, year: int, zip_file: Path | str,
             df.insert(1, "YEAR", year)
             df = df.astype(object).where(pd.notna(df), None)
             db_cols = ["source", "year"] + [c.lower() for c in cols]
-            counts[base] = insert_frame(conn, base, db_cols,
-                                        list(df.itertuples(index=False, name=None)))
-    return counts
+            tables[base] = (db_cols, list(df.itertuples(index=False, name=None)))
+    return replace_year(conn, source, year, tables)
 
 
 def ingest_years(conn: sqlite3.Connection, years: list[int],
-                 data_dir: Path | str) -> None:
+                 data_dir: Path | str, force: bool = False) -> None:
     for year in years:
-        path = download(year, data_dir)
+        path = zip_path(Path(data_dir), year)
+        if not fetch(URL_TEMPLATE.format(year=year), path, force):
+            print(f"{year}: not published (404), skipped")
+            continue
         counts = load_year(conn, year, path)
         print(f"{year}: " + ", ".join(f"{k}={v:,}" for k, v in counts.items()))

@@ -632,7 +632,9 @@ def test_analyze_v1_writes_the_full_estimand_contract(conn):
         + [f"sex_effect_frontal_{{v}}_band_{b}_separatenuisance" for b in bands]
         + [f"sex_effect_frontal_{{v}}_band_{b}_agepiecewise" for b in bands]
         + [f"sex_effect_frontal_{{v}}_band_{b}_vehage{VEHICLE_AGE_MAX}" for b in bands]
-        + ["sex_effect_frontal_{v}_pooled", "seat_effect_rightfront_frontal_{v}",
+        + [f"seat_effect_rightfront_frontal_{{v}}_band_{b}_separatenuisance" for b in bands]
+        + ["sex_effect_frontal_{v}_pooled", "sex_effect_frontal_{v}_pooled_agecomparable",
+           "seat_effect_rightfront_frontal_{v}",
            "age_slope_frontal_{v}", "age_curvature_frontal_{v}",
            "sex_trend_slope_frontal_{v}"]
     )

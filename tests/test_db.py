@@ -23,4 +23,4 @@ def test_cohort_def_serializes(tmp_path):
     import json
     for variant in ("core", "wide", "headon"):
         parsed = json.loads(cb.cohort_def(variant))
-        assert "double-pair" in parsed["design"]
+        assert "odds ratio" in parsed["design"]

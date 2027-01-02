@@ -2,41 +2,45 @@
 # Run by hand once a year, after NHTSA publishes a new FARS year (no cron).
 # On the VPS, from the repo root (the host has no Python; this runs in the image):
 #   docker compose run --rm --build -e CRASHGAP_GIT_COMMIT=$(git rev-parse --short HEAD) --entrypoint bash crashgap deploy/refresh.sh
-# Re-pulls the two newest FARS years (the ARF gets revised until
-# final release, and a brand-new year appears each autumn), then re-analyzes
-# BOTH windows x BOTH estimand families. The dashboard reads the latest run
-# per (family, fars_years), so all four runs must happen here - dropping one
-# would silently pin that window's numbers to an old commit.
-# A 404 for a not-yet-published year is fine - the ingest keeps what it has.
-set -uo pipefail
+# Everything happens on a copy of the DB. The copy replaces the live file only
+# after every step worked, so a failed refresh leaves the site as it was.
+# All years are downloaded again, because NHTSA revises old ones too. A year
+# that is not published yet is skipped.
+# The dashboard reads the latest run per (family, fars_years), so both windows
+# need both analyses.
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
-YEAR=$(date +%Y)
-for y in $((YEAR - 2)) $((YEAR - 1)); do
-    rm -f "data/raw/FARS${y}NationalCSV.zip"
-    python -m crashgap.cli ingest --years "$y" || echo "FARS $y not published yet"
+DB=data/crashgap.db
+NEW=data/crashgap.refresh.db
+# One refresh at a time. The kernel drops the lock when the script ends, however
+# it ends. perl, because macOS has no flock(1). The lock file stays.
+exec 9>data/refresh.lock
+perl -MFcntl=:flock -e 'open F, ">&=9" and flock F, LOCK_EX | LOCK_NB or exit 1' \
+    || { echo "Another refresh is running." >&2; exit 1; }
+# Only after the lock: a refused run must not delete the first run's files.
+trap 'rm -f "$NEW" "$NEW-journal"' EXIT
+# A journal left by a killed run would be replayed into the fresh copy.
+rm -f "$NEW" "$NEW-journal"
+cp -p "$DB" "$NEW"
+
+LAST_YEAR=$(($(date +%Y) - 1))
+crashgap() { python -m crashgap.cli --db "$NEW" "$@"; }
+
+crashgap ingest --years "2000-$LAST_YEAR" --force
+
+# Newest ingested year (LAST_YEAR may not be out yet); windows follow it.
+LAST=$(python -c 'import sqlite3, sys
+print(sqlite3.connect(sys.argv[1]).execute("SELECT MAX(year) FROM person WHERE source = ?", ("fars",)).fetchone()[0])' "$NEW")
+
+for years in "$((LAST - 9))-$LAST" "2000-$LAST"; do
+    crashgap analyze --years "$years"
+    crashgap analyze-v1 --years "$years"
 done
 
-# Newest ingested year (the newest ARF may not be out yet); windows follow it.
-LAST=$(python - <<'EOF'
-import sqlite3
-conn = sqlite3.connect("data/crashgap.db")
-print(conn.execute("SELECT MAX(year) FROM person WHERE source='fars'").fetchone()[0])
-EOF
-)
-FULL="2000-${LAST}"
-MODERN="$((LAST - 9))-${LAST}"
+# NASS-CDS ended in 2015 and never changes.
+crashgap ingest-severity --ciss-years "2017-$LAST_YEAR" --nass-years none --force
+crashgap analyze-v2
 
-for years in "$MODERN" "$FULL"; do
-    python -m crashgap.cli analyze --years "$years"
-    python -m crashgap.cli analyze-v1 --years "$years"
-done
-
-# v2 severity: CISS publishes one new year annually (NASS-CDS ended 2015 and
-# never changes); a not-yet-published year 404s harmlessly. Re-pull the two
-# newest CISS years in case the latest release was revised.
-for y in $((YEAR - 2)) $((YEAR - 1)); do
-    rm -f "data/raw/ciss/CISS_${y}_CSV_files.zip"
-done
-python -m crashgap.cli ingest-severity --ciss-years "2017-$((YEAR - 1))" --nass-years none
-python -m crashgap.cli analyze-v2
+mv "$NEW" "$DB"
+echo "Refresh done, the site now reads FARS up to $LAST."

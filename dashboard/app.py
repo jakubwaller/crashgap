@@ -513,9 +513,10 @@ modern_rows = results.set_index("estimand")
 
 
 def modern(name: str, cut: str = "core") -> pd.Series | None:
-    """One modern-window row, or None if it is missing or has no estimate."""
+    """One modern-window row, or None if it is missing or has no estimate or interval."""
     key = name.format(cut)
-    if key not in modern_rows.index or pd.isna(modern_rows.loc[key].point):
+    if (key not in modern_rows.index
+            or modern_rows.loc[key, ["point", "ci_lo", "ci_hi"]].isna().any()):
         return None
     return modern_rows.loc[key]
 

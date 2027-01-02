@@ -124,3 +124,13 @@ def test_a_later_improvement_needs_the_same_band_in_all_three_fits(tmp_path, mon
 
     set_band(old, suffixes[1], None, None)
     assert "There is not enough data to answer this" in page()
+
+
+def test_a_headline_without_an_interval_is_no_result(tmp_path, monkeypatch):
+    conn = _analyzed_db(tmp_path, monkeypatch)
+    conn.execute("UPDATE results SET ci_lo = NULL, ci_hi = NULL "
+                 "WHERE estimand = 'fars_condlogit_sex_effect_frontal_core_pooled'")
+    conn.commit()
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    assert "No results yet" in at.warning[0].value

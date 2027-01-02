@@ -104,7 +104,9 @@ latest run per estimand family and window, so both windows need both `analyze` a
 FARS and CISS each publish one new year a year, and NHTSA also revises old ones. After each FARS
 release I run `deploy/refresh.sh` by hand on the server. It downloads all FARS and CISS years again
 (NASS-CDS ended in 2015) and re-runs everything on a copy of the DB, which goes live only if every
-step worked. From the repo root:
+step worked. The page reads the new numbers by itself. The ones in this README have to be
+changed by hand, and so does the picture of a shared link: edit `deploy/preview.html` and save a new
+1200x630 screenshot of it as `deploy/preview.png`. From the repo root:
 
 ```bash
 docker compose run --rm --build -e CRASHGAP_GIT_COMMIT=$(git rev-parse --short HEAD) --entrypoint bash crashgap deploy/refresh.sh

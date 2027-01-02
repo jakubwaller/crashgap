@@ -51,10 +51,11 @@ numbers depend on single cases.
 
 ## How it is calculated
 
-Only cars with exactly one eligible man and one eligible woman count (both belted, in the two front
-seats, age 16 to 96, light vehicle), so the crash and the car are the same for both. The main number
-comes from a within-car conditional logit with crash-clustered standard errors, the injury numbers
-from a design-weighted logistic regression.
+The main number uses cars with exactly one eligible man and one eligible woman (both belted, in the
+two front seats, age 16 to 96, light vehicle), so the crash and the car are the same for both. It
+comes from a within-car conditional logit with crash-clustered standard errors. The injury numbers
+compare belted people in the front seats across all frontal crashes in the sample, with a
+design-weighted logistic regression.
 
 Evans' double-pair method and NHTSA's published percentages also count cars where both died. That
 pulls a ratio towards 1, so don't compare them with these numbers one to one.
@@ -77,7 +78,8 @@ the exact definition of who was counted.
 | `{ciss,nass}_svylogit_*` | female injury odds ratios for MAIS 2+ and 3+ in the `base`, `dv` and `dvanthro` tiers, plus `_wtrim95` and the AIS coding pair |
 
 Don't quote a row with fewer than 30 discordant pairs (cars where exactly one died), or fewer than
-30 outcome events for the injury rows. The number is `n_discordant_pairs` in `cohort_def`. `n_pairs`
+30 outcome events for the injury rows. The counts are in `cohort_def`, as `n_discordant_pairs` for
+the `fars_condlogit_*` and `fars_samesex_*` rows and as `n_events` for the injury rows. `n_pairs`
 counts all eligible cars, so it looks like more data than there is.
 
 ## Usage
@@ -100,8 +102,9 @@ latest run per estimand family and window, so both windows need both `analyze` a
 ## Refresh
 
 FARS and CISS each publish one new year a year, and NHTSA also revises old ones. After each FARS
-release I run `deploy/refresh.sh` by hand on the server. It downloads every year again and re-runs
-everything on a copy of the DB, which goes live only if every step worked. From the repo root:
+release I run `deploy/refresh.sh` by hand on the server. It downloads all FARS and CISS years again
+(NASS-CDS ended in 2015) and re-runs everything on a copy of the DB, which goes live only if every
+step worked. From the repo root:
 
 ```bash
 docker compose run --rm --build -e CRASHGAP_GIT_COMMIT=$(git rev-parse --short HEAD) --entrypoint bash crashgap deploy/refresh.sh
